@@ -12,17 +12,23 @@
 <meta name="apple-mobile-web-app-title" content="Reckly">
 <meta name="theme-color" content="#152238">
 <meta name="format-detection" content="telephone=no">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com https://cdnjs.cloudflare.com; connect-src 'self' https://sheets.googleapis.com https://www.googleapis.com https://oauth2.googleapis.com https://accounts.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; frame-src https://accounts.google.com; object-src 'none'; media-src 'none'; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'">
+<!--
+  Política de seguridad de contenido (CSP). Principio: solo lo estrictamente necesario.
+  - script-src: el código propio + ÚNICAMENTE el archivo de Google Identity Services (ruta exacta).
+    Chart.js se sirve desde este mismo repositorio (vendor/) con SRI: ya no se confía en ningún CDN.
+  - Sin fuentes externas (se usa la fuente del sistema): cero peticiones a Google Fonts.
+  - connect-src: solo las APIs de Google que usa la app y la bandeja del Atajo (Apps Script).
+  - Sin 'unsafe-inline' ni 'unsafe-eval' para scripts. 'unsafe-inline' en estilos es un riesgo
+    residual documentado en SECURITY.md (atributos style en el HTML).
+  frame-ancestors no funciona en <meta>; está en _headers para cuando haya hosting con headers.
+-->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client; connect-src https://sheets.googleapis.com https://www.googleapis.com https://oauth2.googleapis.com https://accounts.google.com/gsi/ https://script.google.com https://script.googleusercontent.com; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self'; font-src 'none'; frame-src https://accounts.google.com/gsi/; object-src 'none'; media-src 'none'; worker-src 'none'; manifest-src 'self'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta http-equiv="Permissions-Policy" content="camera=(), microphone=(), geolocation=(), payment=(), usb=()">
 
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-
-<script src="https://accounts.google.com/gsi/client" async defer></script>
-<!-- Versión fijada + Subresource Integrity: si el archivo del CDN cambia, el navegador no lo ejecuta. -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.5.1/chart.umd.min.js" integrity="sha512-WoViKhKD4qI2WruSZqv9+kvM4WfFhUMQCLN4QlDTt5aU56fLQy2gYoxWIqlEnXqJy/+Ac5q/hk1oWfqnMDhwMA==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script src="https://accounts.google.com/gsi/client" async defer referrerpolicy="strict-origin-when-cross-origin"></script>
+<!-- Chart.js 4.5.1 servido desde este repositorio + Subresource Integrity (mismo hash publicado por cdnjs). -->
+<script src="vendor/chart.umd.min.js" integrity="sha512-WoViKhKD4qI2WruSZqv9+kvM4WfFhUMQCLN4QlDTt5aU56fLQy2gYoxWIqlEnXqJy/+Ac5q/hk1oWfqnMDhwMA=="></script>
 <style>
   :root{
     --ink:#152238; --ink-soft:#3c4a63; --paper:#f0f3f7; --card:#ffffff; --line:#e4e8f0;
@@ -32,14 +38,14 @@
   }
   *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
   button, input, select, textarea{ font-family:inherit; }
-  html,body{margin:0; padding:0; background:var(--paper); overscroll-behavior-y:none; font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}
+  html,body{margin:0; padding:0; background:var(--paper); overscroll-behavior-y:none; font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;}
   .app{
-    font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif; color:var(--ink);
     max-width:480px; margin:0 auto;
     padding:calc(12px + env(safe-area-inset-top)) 14px 96px;
     min-height:100vh; background:var(--paper);
   }
-  .num{font-family:'Inter',-apple-system,sans-serif; font-variant-numeric:tabular-nums; font-feature-settings:'tnum' 1;}
+  .num{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; font-variant-numeric:tabular-nums; font-feature-settings:'tnum' 1;}
 
   header.top{display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; gap:8px;}
   header.top .brand{display:flex; align-items:center; gap:8px;}
@@ -119,7 +125,7 @@
   .field{margin-bottom:12px;}
   .field label{display:block; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; color:var(--ink-soft); margin-bottom:5px;}
   .field input, .field select{width:100%; padding:12px 12px; border-radius:11px; border:1px solid var(--line); background:var(--card); font-size:15px; color:var(--ink); font-family:inherit;}
-  .field input.num-input{font-family:'Inter',sans-serif; font-variant-numeric:tabular-nums;}
+  .field input.num-input{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; font-variant-numeric:tabular-nums;}
   .toggle2{display:flex; gap:8px;}
   .toggle2 button{flex:1; padding:11px; border-radius:11px; border:1px solid var(--line); background:var(--card); font-size:13.5px; font-weight:700; color:var(--ink-soft); cursor:pointer;}
   .toggle2 button.sel.in{background:var(--up-soft); border-color:var(--up); color:var(--up);}
@@ -154,6 +160,25 @@
   .dot.on{background:var(--up);}
   .status-line.err{cursor:pointer; text-decoration:underline;}
 
+  /* Bloqueo: mientras está bloqueada, nada de la app es visible ni interactivo. */
+  .lock-screen{position:fixed; inset:0; z-index:95; display:none; align-items:center; justify-content:center; padding:24px; background:linear-gradient(160deg, var(--ink) 40%, #0f3d34);}
+  html.bloqueada .lock-screen{display:flex;}
+  html.bloqueada #app, html.bloqueada .sheet-overlay:not(.secreto-overlay), html.bloqueada .error-overlay, html.bloqueada .toast{visibility:hidden !important;}
+  html.privacidad #app, html.privacidad .sheet-overlay, html.privacidad .error-overlay{filter:blur(22px);}
+  .lock-box{width:100%; max-width:320px; text-align:center; color:#fff; display:flex; flex-direction:column; gap:12px;}
+  .lock-logo{width:56px; height:56px; border-radius:16px; background:rgba(255,255,255,.1); color:var(--mint); font-size:26px; font-weight:800; display:flex; align-items:center; justify-content:center; margin:0 auto 6px;}
+  .lock-box h2{margin:0; font-size:19px;}
+  .lock-box p{margin:0 0 6px; opacity:.7; font-size:13px;}
+  .lock-box input{width:100%; padding:14px; border-radius:12px; border:1px solid rgba(255,255,255,.25); background:rgba(255,255,255,.08); color:#fff; font-size:22px; letter-spacing:.35em; text-align:center;}
+  .lock-box .btn.ghost{background:rgba(255,255,255,.1); color:#fff; border-color:rgba(255,255,255,.2);}
+  .lock-box .btn.primary{background:var(--mint-deep);}
+  .lock-msg{min-height:18px; font-size:12.5px; color:#ffb4ae; line-height:1.4;}
+  .sheet .lock-msg{color:var(--down); margin:-4px 0 8px;}
+  .lock-olvide{background:none; border:none; color:rgba(255,255,255,.6); font-size:12px; text-decoration:underline; cursor:pointer; margin-top:6px;}
+  .secreto-overlay{z-index:100;}
+  .field label[for]{display:block;}
+  .field select{width:100%; padding:12px; border-radius:11px; border:1px solid var(--line); background:var(--card); font-size:15px; color:var(--ink);}
+
   .error-overlay{position:fixed; inset:0; background:rgba(21,34,56,.5); display:flex; align-items:center; justify-content:center; opacity:0; pointer-events:none; transition:opacity .18s ease; z-index:70; padding:20px;}
   .error-overlay.show{opacity:1; pointer-events:auto;}
   .error-card{background:var(--card); border-radius:16px; padding:20px; max-width:400px; width:100%; max-height:80vh; overflow-y:auto;}
@@ -176,6 +201,23 @@
   .guide-step-title{font-size:13.5px; font-weight:700; margin-bottom:3px;}
   .guide-step-desc{font-size:12.5px; color:var(--ink-soft); line-height:1.5;}
   .guide-step-desc code{background:var(--paper); padding:1px 5px; border-radius:5px; font-family:ui-monospace,monospace; font-size:11px; word-break:break-all;}
+
+  .atajo-link{align-items:center;}
+  .atajo-link small{display:block; font-size:11px; font-weight:500; color:var(--ink-soft); margin-top:2px;}
+  .atajo-pill{font-size:11px; font-weight:700; padding:4px 9px; border-radius:999px; background:var(--mint-soft); color:var(--mint-deep); flex-shrink:0;}
+  .atajo-estado{font-size:12.5px; font-weight:600; padding:10px 12px; border-radius:11px; background:var(--card); border:1px solid var(--line); color:var(--ink-soft); margin-bottom:10px; line-height:1.45;}
+  .atajo-estado.on{background:var(--mint-soft); border-color:var(--mint-deep); color:#0d6650;}
+  .atajo-nota{font-size:12px; color:var(--ink-soft); line-height:1.5; margin-bottom:16px;}
+  .guide-body{flex:1; min-width:0;}
+  .atajo-btns{display:flex; gap:8px; margin-top:9px; flex-wrap:wrap;}
+  .atajo-btns .btn{flex:1 1 140px; padding:11px; font-size:13px;}
+  .atajo-lista{font-size:12.5px; color:var(--ink-soft); line-height:1.55; padding-left:18px; margin:12px 0 8px;}
+  .atajo-lista li{margin-bottom:8px;}
+  .atajo-lista ul{padding-left:16px; margin:6px 0 0;}
+  .atajo-lista code, .atajo-cuentas{background:var(--paper); padding:1px 5px; border-radius:5px; font-family:ui-monospace,monospace; font-size:11px; word-break:break-word;}
+  .atajo-cuentas{display:inline-block; margin-top:4px; color:var(--ink);}
+  .mini-copy{border:1px solid var(--mint-deep); background:var(--mint-soft); color:var(--mint-deep); font-size:11px; font-weight:700; border-radius:7px; padding:2px 7px; cursor:pointer; margin-left:2px;}
+  #atajoPasosAtajo{transition:opacity .2s;}
 
   .page-indicator{display:flex; align-items:center; justify-content:center; gap:7px; margin-bottom:14px;}
   .ind-dot{width:6px; height:6px; border-radius:50%; background:var(--line); transition:background .2s, width .2s;}
@@ -212,6 +254,7 @@
       <button class="icon-btn" id="btnRefresh" title="Actualizar">🔄</button>
       <button class="icon-btn" id="btnTC" title="Tarjetas de crédito" style="position:relative;">💳<span class="tc-dot" id="tcDot" style="display:none;"></span></button>
       <button class="icon-btn" id="btnSheetLink" title="Ver hoja" style="display:none;">📄</button>
+      <button class="icon-btn" id="btnLockNow" title="Bloquear ahora" style="display:none;">🔒</button>
       <button class="icon-btn" id="btnSettings" title="Ajustes">⚙️</button>
     </div>
   </header>
@@ -335,23 +378,20 @@
 <div class="sheet-overlay" id="overlaySettings">
   <div class="sheet">
     <h2>Ajustes</h2>
-    <div class="sheet-actions" style="margin-bottom:14px;">
-      <button class="btn ghost" id="shareShortcutHelp">Compartir guía de Atajo</button>
-    </div>
-    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
-      <div style="font-size:11px; color:var(--ink-soft);">Nombres exactos de tus cuentas:</div>
-      <button class="icon-btn" id="btnCopyAccounts" title="Copiar lista" style="width:28px; height:28px; font-size:12px;">📋</button>
-    </div>
-    <div id="shortcutAccountsList" style="font-size:12.5px; color:var(--ink); margin-bottom:16px; line-height:1.6;"></div>
-
-    <button class="guide-link" id="openGuideCC">📲 Guía: botón en Centro de Control <span>›</span></button>
-    <button class="guide-link" id="openGuideWidget">🧩 Guía: widget en pantalla de inicio <span>›</span></button>
+    <button class="guide-link atajo-link" id="openBloqueo">
+      <span>🔒 Bloqueo de la app<small>PIN y Face ID / Touch ID al abrir Reckly</small></span>
+      <span class="atajo-pill" id="bloqueoSettingsEstado">Desactivado</span>
+    </button>
+    <button class="guide-link atajo-link" id="openAtajo">
+      <span>⚡ Botón en el Centro de Control<small>Registra movimientos sin abrir la app</small></span>
+      <span class="atajo-pill" id="atajoSettingsEstado">Configurar</span>
+    </button>
     <button class="guide-link" id="btnExportBackup">💾 Descargar copia de seguridad <span>›</span></button>
     <button class="guide-link" id="btnImportBackup">📥 Restaurar desde copia de seguridad <span>›</span></button>
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-11-28-01</div>
+    <div style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-11-28-03</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>
@@ -373,24 +413,90 @@
   </div>
 </div>
 
-<!-- Guía: Centro de Control -->
-<div class="sheet-overlay" id="overlayGuideCC">
+<!-- Atajo del iPhone: registrar sin abrir la app -->
+<div class="sheet-overlay" id="overlayAtajo">
   <div class="sheet">
-    <h2>📲 Botón en Centro de Control</h2>
-    <div id="guideCCSteps"></div>
-    <div class="sheet-actions">
-      <button class="btn primary" id="closeGuideCC">Entendido</button>
-    </div>
-  </div>
-</div>
+    <h2>⚡ Botón en el Centro de Control</h2>
+    <div class="atajo-estado" id="atajoEstado"></div>
+    <div class="atajo-nota">Apple no deja que una página web cree atajos por sí sola, así que se arma una vez a mano. El atajo deja cada movimiento en una "bandeja" dentro de tu hoja de Google, y Reckly lo trae solo cuando la abres.</div>
 
-<!-- Guía: Widget -->
-<div class="sheet-overlay" id="overlayGuideWidget">
-  <div class="sheet">
-    <h2>🧩 Widget en pantalla de inicio</h2>
-    <div id="guideWidgetSteps"></div>
+    <div class="guide-step">
+      <div class="guide-num">1</div>
+      <div class="guide-body">
+        <div class="guide-step-title">Crea la bandeja en tu hoja</div>
+        <div class="guide-step-desc">Toca <b>Copiar código</b> y luego <b>Abrir mi hoja</b>. En la hoja ve a <b>Extensiones › Apps Script</b>, borra lo que haya, pega el código y toca 💾 Guardar. <i>Mejor hazlo en un computador: el editor de Apps Script es incómodo en el teléfono.</i></div>
+        <div class="atajo-btns">
+          <button class="btn ghost" id="btnAtajoCopiarCodigo">📋 Copiar código</button>
+          <button class="btn ghost" id="btnAtajoAbrirHoja">📄 Abrir mi hoja</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="guide-step">
+      <div class="guide-num">2</div>
+      <div class="guide-body">
+        <div class="guide-step-title">Publícala como aplicación web</div>
+        <div class="guide-step-desc">En Apps Script: <b>Implementar › Nueva implementación</b> › ⚙️ <b>Aplicación web</b>. En "Ejecutar como" elige <b>Yo</b> y en "Quién tiene acceso" elige <b>Cualquier usuario</b> (así el atajo puede enviarle datos sin iniciar sesión; la clave secreta del código la protege). Toca <b>Implementar</b> y autoriza con tu cuenta. Si aparece "Google no ha verificado esta app", toca <b>Configuración avanzada › Ir a…</b> (es tu propio script). Copia la <b>URL de la aplicación web</b>.<br><i>¿Actualizando el código? Usa <b>Implementar › Administrar implementaciones › ✏️ › Versión: Nueva versión</b> para conservar la misma URL.</i></div>
+      </div>
+    </div>
+
+    <div class="guide-step">
+      <div class="guide-num">3</div>
+      <div class="guide-body">
+        <div class="guide-step-title">Pega aquí esa URL</div>
+        <div class="field" style="margin:8px 0;">
+          <input type="url" id="inAtajoUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="260">
+        </div>
+        <div class="atajo-btns">
+          <button class="btn primary" id="btnAtajoGuardarUrl">Guardar y probar</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="atajoPasosAtajo">
+      <div class="guide-step">
+        <div class="guide-num">4</div>
+        <div class="guide-body">
+          <div class="guide-step-title">Arma el atajo en tu iPhone</div>
+          <div class="guide-step-desc">Toca <b>Abrir Atajos</b> (se abre un atajo nuevo) y agrega estas acciones en orden. Usa los botones de copiar para pegar cada dato.</div>
+          <div class="atajo-btns">
+            <button class="btn ghost" id="btnAtajoAbrirAtajos">↗ Abrir Atajos</button>
+          </div>
+          <ol class="atajo-lista">
+            <li><b>Lista</b> con dos elementos: <code>Ingreso</code> y <code>Egreso</code>. Después <b>Elegir de la lista</b> con el texto "¿Tipo?".</li>
+            <li><b>Texto</b>: pega tus cuentas, una por línea <button class="mini-copy" id="btnAtajoCopiarCuentas">copiar cuentas</button><br><span class="atajo-cuentas" id="atajoCuentasPreview"></span><br>Después <b>Dividir texto</b> por "Saltos de línea" y <b>Elegir de la lista</b> con el texto "¿Cuenta?".</li>
+            <li><b>Pedir entrada</b> tipo <b>Número</b>: "¿Monto?".</li>
+            <li><b>Pedir entrada</b> tipo <b>Texto</b>: "¿Descripción? (opcional)".</li>
+            <li><b>Obtener contenido de URL</b>. URL: pega la de tu bandeja <button class="mini-copy" id="btnAtajoCopiarUrl">copiar URL</button>. Toca "Mostrar más": Método <b>POST</b>, Cuerpo de la solicitud <b>JSON</b>, y agrega estos campos (tipo Texto, salvo monto):
+              <ul>
+                <li><code>accion</code> = <code>agregar</code></li>
+                <li><code>clave</code> = tu clave <button class="mini-copy" id="btnAtajoCopiarClave">copiar clave</button></li>
+                <li><code>tipo</code> = variable "Elemento elegido" del paso 1</li>
+                <li><code>cuenta</code> = variable "Elemento elegido" del paso 2</li>
+                <li><code>monto</code> (Número) = "Entrada proporcionada" del paso 3</li>
+                <li><code>desc</code> = "Entrada proporcionada" del paso 4</li>
+              </ul>
+            </li>
+            <li><b>Mostrar notificación</b> con la variable "Contenido de la URL" (verás algo como "✅ Egreso de $ 25.000 en Nequi").</li>
+          </ol>
+          <div class="guide-step-desc">Ponle de nombre <b>Registrar movimiento</b> y pruébalo una vez con ▶︎.</div>
+        </div>
+      </div>
+
+      <div class="guide-step">
+        <div class="guide-num">5</div>
+        <div class="guide-body">
+          <div class="guide-step-title">Ponlo en el Centro de Control</div>
+          <div class="guide-step-desc"><b>iOS 18 o posterior:</b> abre el Centro de Control, toca <b>+</b> (arriba a la izquierda) › <b>Agregar un control</b> › busca <b>Atajos</b> › <b>Atajo</b> y elige "Registrar movimiento".<br><b>iOS 17 o anterior:</b> el Centro de Control no admite atajos propios. Usa un <b>widget de Atajos</b> en la pantalla de inicio (mantén presionada la pantalla › + › Atajos) o <b>Ajustes › Accesibilidad › Tocar › Tocar atrás</b>.</div>
+        </div>
+      </div>
+    </div>
+
     <div class="sheet-actions">
-      <button class="btn primary" id="closeGuideWidget">Entendido</button>
+      <button class="btn primary" id="closeAtajo">Listo</button>
+    </div>
+    <div class="sheet-actions" style="margin-top:6px;">
+      <button class="btn danger" id="btnAtajoDesactivar" style="display:none;">Desactivar atajo</button>
     </div>
   </div>
 </div>
@@ -644,6 +750,73 @@
       <button class="btn ghost" id="cancelMovTC">Cancelar</button>
       <button class="btn primary" id="saveMovTC">Guardar</button>
     </div>
+  </div>
+</div>
+
+<!-- Ajustes del bloqueo -->
+<div class="sheet-overlay" id="overlayBloqueo">
+  <div class="sheet">
+    <h2>🔒 Bloqueo de la app</h2>
+    <div class="atajo-estado" id="bloqueoEstado"></div>
+    <div class="atajo-nota">Protege tus finanzas si alguien tiene tu teléfono desbloqueado en la mano. Tu PIN nunca se guarda: solo una huella cifrada (PBKDF2). Si lo olvidas, tendrás que borrar los datos de este dispositivo y restaurar una copia de seguridad.</div>
+    <div class="atajo-btns" style="margin-bottom:12px;">
+      <button class="btn primary" id="btnBloqueoActivar">Activar bloqueo con PIN</button>
+    </div>
+    <div id="bloqueoOpciones" style="display:none;">
+      <div class="swrow" id="filaBiometria" style="display:none;">
+        <span class="swlabel">Face ID / Touch ID</span>
+        <div class="swtoggle" id="swBiometria"><div class="knob"></div></div>
+      </div>
+      <div class="field" style="margin-top:12px;">
+        <label for="selAutoBloqueo">Bloquear al salir de la app</label>
+        <select id="selAutoBloqueo">
+          <option value="0">De inmediato</option>
+          <option value="60000">Después de 1 minuto</option>
+          <option value="300000">Después de 5 minutos</option>
+        </select>
+      </div>
+      <div class="atajo-btns">
+        <button class="btn ghost" id="btnBloqueoAhora">Bloquear ahora</button>
+        <button class="btn danger" id="btnBloqueoDesactivar">Desactivar bloqueo</button>
+      </div>
+    </div>
+    <div class="sheet-actions" style="margin-top:14px;">
+      <button class="btn primary" id="closeBloqueo">Listo</button>
+    </div>
+  </div>
+</div>
+
+<!-- Ventana para contraseñas / PIN (campos ocultos tipo password) -->
+<div class="sheet-overlay secreto-overlay" id="overlaySecreto">
+  <div class="sheet">
+    <h2 id="secretoTitulo">Contraseña</h2>
+    <div class="atajo-nota" id="secretoTexto"></div>
+    <div class="field">
+      <input type="password" id="secreto1" autocomplete="current-password" autocapitalize="off" spellcheck="false" aria-label="Contraseña">
+    </div>
+    <div class="field" id="secreto2Campo">
+      <label for="secreto2">Repítela</label>
+      <input type="password" id="secreto2" autocomplete="new-password" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="lock-msg" id="secretoError" role="alert"></div>
+    <div class="sheet-actions">
+      <button class="btn ghost" id="secretoCancelar">Cancelar</button>
+      <button class="btn primary" id="secretoAceptar">Aceptar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Pantalla de bloqueo -->
+<div class="lock-screen" id="lockScreen" role="dialog" aria-modal="true" aria-labelledby="lockTitulo">
+  <div class="lock-box">
+    <div class="lock-logo">$</div>
+    <h2 id="lockTitulo">Reckly está bloqueada</h2>
+    <p>Escribe tu PIN para continuar</p>
+    <input type="password" id="lockPin" inputmode="numeric" autocomplete="off" maxlength="12" aria-label="PIN" placeholder="••••••">
+    <button class="btn primary" id="lockEntrar">Desbloquear</button>
+    <button class="btn ghost lock-bio" id="lockBio" style="display:none;">Usar Face ID / Touch ID</button>
+    <div class="lock-msg" id="lockMsg" role="alert"></div>
+    <button class="lock-olvide" id="lockOlvide">Olvidé mi PIN</button>
   </div>
 </div>
 

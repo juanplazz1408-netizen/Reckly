@@ -6,6 +6,37 @@ No contiene secretos, tokens, credenciales ni valores reales. Cualquier ejemplo 
 
 ---
 
+## 0. Modelo de amenazas
+
+**Qué se protege:** el detalle financiero del usuario (cuentas, saldos, movimientos, tarjetas), el acceso a su hoja de Google (token OAuth) y la integridad de los datos (que nadie pueda inventar ni alterar movimientos).
+
+**Dónde viven los datos y quién confía en quién:**
+
+| Zona | Contenido | Confianza |
+|---|---|---|
+| Navegador del usuario (`localStorage`) | Datos, ajustes, token OAuth (~1 h), cola de sincronización, clave del Atajo, hash del PIN | Alta, pero accesible a cualquier código que corra en la página |
+| Código servido por GitHub Pages | `index.html`, `app.js`, `vendor/chart.umd.min.js` (con SRI) | Alta: lo controla el repositorio |
+| Google Identity Services (`accounts.google.com/gsi/client`) | Inicio de sesión | Tercero de confianza, sin SRI posible |
+| Google Sheets API | Copia de movimientos y saldos | Protegida por OAuth + `drive.file` |
+| Bandeja del Atajo (Apps Script del usuario) | Movimientos aún no importados | Protegida por clave de 192 bits |
+| Archivos de copia de seguridad | Todo el detalle financiero | Cifrados con AES-256-GCM (opción por defecto) |
+
+**Atacantes considerados y control principal:**
+
+| Atacante | Ejemplo | Control |
+|---|---|---|
+| Persona con el teléfono desbloqueado | Familiar, robo en la calle con el teléfono abierto | Bloqueo con PIN / Face ID, difuminado al salir, auto-bloqueo (sección 3) |
+| Inyección de contenido (XSS) | Nombre de cuenta o copia manipulada con HTML/JS | Escape de todo dato, listas blancas, CSP sin `unsafe-inline` en scripts, `sanitizeData` en toda entrada |
+| Cadena de suministro | CDN comprometido | Chart.js servido desde el repo con SRI; cero CDNs; fuentes del sistema |
+| Página web maliciosa | Enlace `?quickadd=` o intento de enmarcar Reckly | Confirmación explícita, anti-clickjacking en JS, `frame-ancestors` listo en `_headers` |
+| Quien obtiene un archivo de copia | Copia subida a una nube compartida | Cifrado AES-256-GCM + PBKDF2 600.000 iteraciones |
+| Quien obtiene la URL de la bandeja | Captura de pantalla del atajo | Sin la clave no puede hacer nada; con la clave solo ve movimientos no importados |
+| Inyección de fórmulas en Sheets | Descripción `=IMPORTXML(...)` | Neutralización de `= + - @ \t \r` en app y bandeja |
+
+**Fuera de alcance (riesgo residual aceptado):** malware en el propio teléfono o jailbreak; una cuenta de Google comprometida (se mitiga con MFA, sección 4.1); un XSS que ya se esté ejecutando puede leer `localStorage` (por eso el énfasis en prevenirlo); `style-src 'unsafe-inline'` (ver 9.4).
+
+---
+
 ## 1. Prácticas obligatorias de seguridad
 
 - **Todo dato dinámico insertado en el DOM debe pasar por una función de escape** (`escapeHtml`) antes de usarse en `innerHTML`. Preferir `textContent` siempre que no se necesite HTML real.
@@ -22,6 +53,7 @@ No contiene secretos, tokens, credenciales ni valores reales. Cualquier ejemplo 
 - El único identificador público embebido en el código es el **OAuth Client ID** de Google (tipo "Web application"). Esto es aceptable porque:
   - Los Client ID de aplicaciones web son públicos por diseño en el estándar OAuth 2.0.
   - La protección real la da la lista de **"Orígenes de JavaScript autorizados"** configurada en Google Cloud Console, no la confidencialidad del ID.
+- La **clave del Atajo** (sección 9.5) no está en el código del repositorio: la genera cada instalación de Reckly en el navegador y vive solo en `localStorage`, en el script del usuario y en su Atajo.
 - **Nunca se debe agregar un Client Secret** a este proyecto. Si en el futuro se necesita un flujo que lo requiera (ej. Authorization Code flow con backend), eso implica introducir un servidor, y el secreto debe vivir únicamente en variables de entorno de ese servidor — nunca en el código que se sirve al navegador.
 - Antes de cada `git push`, revisar manualmente (o con una herramienta como `gitleaks` / `trufflehog`) que no se haya pegado por error ningún valor sensible en el `index.html`.
 - Si alguna vez se detecta un secreto expuesto en el historial de git, no basta con borrarlo del archivo actual: hay que revocarlo/regenerarlo en el proveedor (Google Cloud, etc.) y reescribir el historial si es necesario.
@@ -30,9 +62,15 @@ No contiene secretos, tokens, credenciales ni valores reales. Cualquier ejemplo 
 
 - Reckly **no implementa un sistema de autenticación propio** (usuario/contraseña); toda identidad se delega en el proveedor de OAuth (cuenta de Google).
 - Por lo tanto, no se almacenan ni gestionan contraseñas de ningún tipo dentro de este proyecto.
-- Si en algún momento se agregara cualquier mecanismo de autenticación propio (ej. un PIN local para abrir la app), debe cumplir como mínimo:
-  - No almacenarse en texto plano en ningún lugar (ni `localStorage` ni el código).
-  - Usar un mecanismo de hash con sal si se guarda cualquier verificador (ej. `SubtleCrypto` del navegador), nunca comparación de texto plano.
+- **Bloqueo de la app (implementado, opcional, en Ajustes › 🔒):**
+  - **PIN de 6 a 12 dígitos**, rechazando los triviales (`000000`, `123456`, `121212`…). Nunca se guarda: se almacena solo `PBKDF2-HMAC-SHA256(PIN, sal aleatoria de 16 bytes, 600.000 iteraciones)` en `finanzas-lock`, y se compara en tiempo constante. Todo con la Web Crypto API nativa.
+  - **Freno a la fuerza bruta:** 5 intentos libres; después, esperas de 30 s que se duplican hasta 15 min. Las esperas se guardan, así que cerrar y abrir la app no las salta.
+  - **Face ID / Touch ID** mediante WebAuthn (llave de acceso de plataforma con `userVerification: required`). Al desbloquear se comprueban el reto aleatorio, el origen, el id de la llave y la bandera de verificación del usuario. El dato biométrico nunca sale del sistema operativo.
+  - **Arranque bloqueado:** si el bloqueo está activo, la app se bloquea antes de mostrar cualquier dato. Mientras está bloqueada, el contenido queda oculto e inerte (`inert`), y las acciones que muestran o cambian datos (Atajo `?quickadd=`, importación de la bandeja) esperan al desbloqueo.
+  - **Auto-bloqueo** al salir de la app (de inmediato, tras 1 min o tras 5 min) y **difuminado** del contenido mientras está en segundo plano, para que la vista previa del selector de apps no muestre saldos.
+  - Cambiar el PIN o desactivar el bloqueo exige el PIN actual.
+  - **PIN olvidado:** la única salida es borrar los datos locales (doble confirmación escribiendo `BORRAR`) y restaurar una copia de seguridad. No existe una "puerta trasera".
+  - **Límite honesto:** el bloqueo protege frente a quien tiene el teléfono en la mano. No cifra `localStorage` (para eso está el cifrado del propio iPhone) ni protege si ya se está ejecutando código malicioso en la página.
 
 ## 4. Autenticación y autorización
 
@@ -84,7 +122,9 @@ Todo campo numérico con impacto en cálculos financieros tiene un rango validad
 - Toda librería de terceros cargada desde un CDN (ej. Chart.js) debe:
   - Fijarse a una **versión específica** (nunca `latest`).
   - Verificarse periódicamente contra avisos de seguridad conocidos (CVEs).
-  - Incluir el atributo `integrity` (Subresource Integrity) siempre que el CDN lo soporte. **Implementado** para Chart.js 4.5.1 (`sha512-…` + `crossorigin="anonymous"`). Al cambiar de versión hay que actualizar el hash (cdnjs lo publica junto a cada archivo).
+  - Incluir el atributo `integrity` (Subresource Integrity) siempre que el CDN lo soporte.
+- **Estado actual: no se usa ningún CDN.** Chart.js 4.5.1 está copiado en `vendor/chart.umd.min.js` y se carga con `integrity="sha512-…"`. Ese hash se verificó contra el que publica cdnjs para la misma versión. Para actualizarlo: descargar la nueva versión, comprobar que su hash coincide con el publicado y actualizar `integrity`.
+- **Sin fuentes externas:** se eliminó Google Fonts. La app usa la fuente del sistema (San Francisco en iPhone), así que no hay peticiones a terceros al abrirla, ni rastreo por IP ni dependencia de `fonts.gstatic.com`.
   - Excepción conocida: el script de Google Identity Services (`accounts.google.com/gsi/client`) no admite SRI porque Google lo actualiza sin cambiar la URL; se mitiga limitando `script-src` en la CSP al dominio de Google.
 - No se agregan dependencias nuevas sin evaluar antes: origen, mantenimiento activo, y necesidad real (evitar dependencias innecesarias que amplíen la superficie de ataque).
 
@@ -151,7 +191,7 @@ Reckly no sube ni descarga archivos de Google Drive. La única entrada de archiv
 
 ### 9.3 SSRF
 
-Verificado exhaustivamente: todas las peticiones de red del proyecto (`fetch`/`window.open`) apuntan a dominios fijos de Google (`sheets.googleapis.com`, `docs.google.com`, `accounts.google.com`) escritos directamente en el código — nunca a una URL provista por el usuario. No existe ningún campo de la app donde el usuario pueda escribir una URL que la aplicación luego solicite. Si en el futuro se agrega una funcionalidad así (por ejemplo, "importar desde una URL"), debe implementarse con una **lista blanca de dominios permitidos** y bloqueo explícito de `localhost`, `127.0.0.1`, rangos privados (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) y cualquier endpoint de metadata de nube (`169.254.169.254`).
+Todas las peticiones de red del proyecto (`fetch`/`window.open`) apuntan a dominios fijos de Google (`sheets.googleapis.com`, `docs.google.com`, `accounts.google.com`) escritos directamente en el código. **Única excepción:** la URL de la bandeja del Atajo (sección 9.5), que pega el usuario. Esa URL solo se acepta si cumple exactamente `https://script.google.com/macros/s/<id>/exec` (expresión regular en `ATAJO_URL_RE`, revalidada al cargar la configuración), así que no puede apuntar a `localhost`, redes privadas ni a ningún otro dominio; además la CSP (`connect-src`) solo permite `script.google.com` y `script.googleusercontent.com`. Si en el futuro se agrega otra funcionalidad así (por ejemplo, "importar desde una URL"), debe implementarse con una **lista blanca de dominios permitidos** y bloqueo explícito de `localhost`, `127.0.0.1`, rangos privados (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) y cualquier endpoint de metadata de nube (`169.254.169.254`).
 
 ### 9.4 CORS y headers HTTP de seguridad — limitación real de GitHub Pages
 
@@ -161,7 +201,8 @@ Verificado exhaustivamente: todas las peticiones de red del proyecto (`fetch`/`w
   - **GitHub Pages**, que sirve los archivos estáticos de la app (HTML/CSS/JS/íconos) — no contienen datos privados del usuario ni credenciales, así que su política de CORS (fuera de nuestro control) no representa riesgo real.
   - **La API de Google** (`sheets.googleapis.com`), que sí contiene los datos privados — el control de acceso real ahí no es CORS, es la combinación de token OAuth + scope `drive.file` + "Orígenes de JavaScript autorizados" configurados en Google Cloud Console (ya restringido únicamente al dominio real de la app).
 - **Headers que SÍ se pudieron aplicar** (vía `<meta>`, la única vía disponible sin servidor propio):
-  - `Content-Security-Policy` ✅ ya implementado.
+  - `Content-Security-Policy` ✅ endurecida: `default-src 'none'` (todo prohibido salvo lo listado). `script-src` solo admite el código propio y la ruta exacta `accounts.google.com/gsi/client`, sin `unsafe-inline` ni `unsafe-eval`. `connect-src` solo admite las APIs de Google usadas y la bandeja de Apps Script. Además: `img-src 'self'`, `font-src 'none'`, `worker-src 'none'`, `base-uri 'none'`, `form-action 'none'`, `object-src 'none'` y `upgrade-insecure-requests`.
+  - **Riesgo residual:** `style-src 'unsafe-inline'` se mantiene porque el HTML usa atributos `style`. El impacto es bajo: no permite ejecutar código y todo dato se escapa antes de llegar al DOM. Para quitarlo habría que pasar esos atributos a clases CSS.
   - `Referrer-Policy: strict-origin-when-cross-origin` ✅ implementado en esta ronda.
 - **Headers que NO se pueden aplicar en este hosting** (solo funcionan como header HTTP real, nunca vía `<meta>`, técnicamente ignorados por el navegador si se intentan así):
   - `Strict-Transport-Security` (HSTS) — mitigado parcialmente porque el dominio `github.io` completo ya viene precargado en la lista HSTS de los navegadores modernos (fuerzan HTTPS igual, sin depender del header).
@@ -171,6 +212,33 @@ Verificado exhaustivamente: todas las peticiones de red del proyecto (`fetch`/`w
   - La directiva `frame-ancestors` **también cae en esta categoría**: el estándar de CSP indica explícitamente que `frame-ancestors` solo se aplica cuando el CSP llega por header HTTP real, no vía `<meta>`. Por eso **no** se incluye en el CSP del `index.html` (el navegador la ignoraría y daría una falsa sensación de protección); la protección anti-clickjacking se hace en JavaScript, como se describe abajo.
 - **Mitigación de clickjacking implementada igual**: ya que la vía de headers está bloqueada, se agregó protección anti-clickjacking en JavaScript (comprobación `window.top !== window.self` que saca la página de cualquier iframe ajeno, con una salida de emergencia que oculta el contenido si ni siquiera se puede leer `window.top` por política de mismo origen).
 - **Si en algún momento se quiere el conjunto completo de headers reales**, la única solución es migrar el hosting a una plataforma que sí soporte headers personalizados manteniendo los mismos archivos estáticos (por ejemplo Cloudflare Pages o Netlify, ambos con planes gratuitos) — es un cambio de hosting, no de código, y debe decidirse explícitamente, no aplicarse de forma incremental.
+- **Ya está preparado:** el archivo `_headers` del repositorio trae el conjunto completo: CSP con `frame-ancestors 'none'`, HSTS con `preload`, `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin-allow-popups` (compatible con la ventana de inicio de sesión de Google) y `Cross-Origin-Resource-Policy`. Cloudflare Pages y Netlify lo aplican sin cambiar nada. GitHub Pages lo ignora y no lo publica.
+
+### 9.5 Bandeja del Atajo del iPhone (Google Apps Script)
+
+**Decisión de arquitectura (explícita):** para registrar movimientos desde el Centro de Control sin abrir la app se agregó un "backend" mínimo que **no es de Reckly sino del propio usuario**: un script de Google Apps Script dentro de su hoja Reckly, publicado como aplicación web. Motivo: en iOS la app de la pantalla de inicio y Safari tienen almacenamiento separado, así que el flujo anterior (`?quickadd=` abierto por el Atajo) escribía en los datos de Safari y no en los de la app instalada. El flujo `?quickadd=` se mantiene solo para quien usa Reckly en Safari.
+
+Funcionamiento:
+1. El Atajo de iOS envía `{accion:'agregar', clave, tipo, cuenta, monto, desc}` por `POST` a la URL `/exec` del script.
+2. El script valida y agrega una fila a la pestaña `Bandeja` de la hoja.
+3. Reckly, al abrirse, al volver a primer plano o al tocar 🔄, llama `{accion:'leer'}`, importa los movimientos y llama `{accion:'confirmar', ids}` para que el script borre las filas ya importadas.
+
+Controles:
+- **Clave secreta** de 192 bits (`crypto.getRandomValues`, 48 caracteres hex) generada por Reckly e incrustada en el código del script. Sin la clave, el script responde "Clave incorrecta" a todo. La clave se guarda en `localStorage` (`atajoClave`) y en el Atajo; **no** es una credencial de Google ni da acceso a nada más que a la bandeja, y **no** se incluye en las copias de seguridad.
+- **"Quién tiene acceso: Cualquier usuario"** es necesario porque el Atajo no puede iniciar sesión en Google. La protección real es la clave; el script se ejecuta como el dueño y **solo** puede tocar la pestaña `Bandeja` de esa hoja (`SpreadsheetApp.getActiveSpreadsheet()`, script vinculado a la hoja).
+- **Validación en el script**: tipo contra lista blanca (`Ingreso`/`Egreso`), monto finito, mayor que 0 y como máximo `1e12`, cuenta de hasta 60 caracteres, descripción de hasta 200, neutralización de fórmulas (`= + - @ \t \r`), `LockService` contra escrituras simultáneas y **máximo 500 filas pendientes** (evita que alguien con la clave llene la hoja).
+- **Endurecimiento de la versión 2 del script:**
+  - Cuerpo de cada petición limitado a 4 KB.
+  - Comparación de la clave en tiempo constante.
+  - Máximo 20 movimientos nuevos por minuto (`CacheService`).
+  - `doGet` ya no revela qué es la URL.
+  - `leer` informa la versión. Si el script del usuario es anterior, Reckly le avisa que lo actualice.
+- **Decisión deliberada: sin bloqueo por intentos fallidos.** Con 192 bits, adivinar la clave es inviable. En cambio, un bloqueo global permitiría a cualquiera que conozca la URL dejar sin servicio al dueño enviando claves falsas. Esto se comprobó en las pruebas y por eso se quitó.
+- **Validación en Reckly al importar**: cada fila pasa por las mismas funciones de la app (`safePositiveAmount`, `cleanText`, `safeDate`); solo se importan movimientos de cuentas que existen; las filas dañadas se descartan; las de una cuenta inexistente quedan en la bandeja y se avisa al usuario. El id de cada movimiento importado deriva del id de la fila, así que un mismo movimiento **nunca** se importa dos veces aunque falle la confirmación.
+- Los movimientos del Atajo **no** pasan la regla de "saldo suficiente": representan gastos que ya ocurrieron. Si una cuenta queda en negativo, Reckly lo avisa.
+- **Llamadas desde Reckly**: `POST` con `Content-Type: text/plain` (evita la petición previa de CORS, que Apps Script no admite) y `credentials: 'omit'` (no envía cookies de Google).
+- **Rotación / revocación**: "Desactivar atajo" en la pantalla del Atajo borra la URL y la clave; la siguiente configuración genera una clave nueva. Para invalidar la clave vieja hay que pegar el código nuevo y volver a implementar (o archivar la implementación en Apps Script › Implementar › Administrar implementaciones).
+- Si la clave se filtra, alguien podría **agregar** movimientos falsos a la bandeja y **leer** los que aún no se importaron (nunca el resto de la hoja). Respuesta: desactivar, generar clave nueva y volver a implementar.
 
 ## 10. Logging y monitoreo
 
@@ -181,6 +249,8 @@ Verificado exhaustivamente: todas las peticiones de red del proyecto (`fetch`/`w
   - `quickadd_rejected` / `quickadd_success` — validación de los parámetros que llegan por la URL del Atajo (el equivalente más cercano a un "error de autorización" en una app sin backend: una cuenta o monto que no supera la lista blanca).
   - `sync_call_failed` — cualquier llamada a la API de Google que falle (ahora se detecta revisando el código HTTP de **cada** respuesta).
   - `sheet_missing` — la hoja configurada ya no existe en Drive y se creó una nueva.
+  - `atajo_configurado` / `atajo_desactivado` / `atajo_importado` / `atajo_bandeja_error` — bandeja del Atajo (solo conteos y mensajes de error, nunca montos ni la clave).
+  - `unlock_success` / `unlock_failure` / `lock_enabled` / `lock_disabled` / `lock_pin_changed` / `lock_bio_enabled` / `lock_bio_disabled` / `lock_reset` — bloqueo de la app (nunca el PIN).
   - `backup_exported` / `backup_imported` / `backup_import_rejected` — operaciones con copias de seguridad (solo conteos, nunca contenido).
 - **Nunca se registran**: el token de acceso, montos, descripciones, nombres de cuenta/tarjeta, ni ningún otro dato financiero — los eventos anteriores solo incluyen el tipo de evento y, cuando aplica, el mensaje de error ya sanitizado (nunca el objeto de error completo ni su `stack`).
 - No se debe agregar en el futuro ningún servicio de analítica de terceros sin: (a) que sea estrictamente necesario, (b) que se documente qué datos recoge, y (c) que se informe al usuario.
@@ -230,6 +300,16 @@ La capa 4 se marca siempre como **datos no confiables** (por ejemplo, encerrada 
 - **Nunca enviar al modelo**: tokens OAuth, credenciales, el Client ID, ni datos de otros usuarios.
 - **Registrar** (sin incluir el contenido sensible): llamadas al modelo, rechazos por contenido sospechoso, y cualquier intento detectado de inyección indirecta.
 
+## 10.3 Lista de verificación antes de publicar una versión
+
+1. `node --check app.js` sin errores.
+2. Ningún `innerHTML` nuevo sin `escapeHtml` / listas blancas. Revisarlo con `grep -n innerHTML app.js`.
+3. Ninguna URL externa nueva fuera de la CSP. Si se necesita, agregarla al `<meta>` CSP **y** a `_headers`.
+4. Si cambió `vendor/`, actualizar el `integrity` y verificar el hash contra el publicado.
+5. Si cambió el código de la bandeja, subir `BANDEJA_VERSION`.
+6. Revisar el `diff` en busca de secretos o datos personales (sección 8).
+7. Subir el número de build visible en Ajustes.
+
 ## 11. Reporte de vulnerabilidades
 
 - Si se detecta una vulnerabilidad en este proyecto, se debe:
@@ -266,7 +346,15 @@ La capa 4 se marca siempre como **datos no confiables** (por ejemplo, encerrada 
 
 ### 12.4 Cifrado
 
-- La copia se genera en JSON plano, sin cifrar. Si se guarda en un lugar que no controlas por completo, comprimirla con contraseña (ZIP cifrado) antes de subirla.
+- **La copia se cifra por defecto** (implementado). Al descargarla, Reckly propone protegerla con una contraseña de al menos 10 caracteres, escrita en un campo oculto.
+  - **Cifrado:** AES-256-GCM, que cifra y además detecta cualquier alteración.
+  - **Clave:** PBKDF2-HMAC-SHA256 con 600.000 iteraciones y sal aleatoria de 16 bytes. El IV es aleatorio de 12 bytes.
+  - **Encabezado protegido:** va como "datos adicionales autenticados", así que cambiar cualquier byte del archivo hace fallar el descifrado.
+  - **Archivo resultante:** `reckly-backup-cifrado-AAAA-MM-DD.json`.
+  - **Al restaurar:** la contraseña se pide en un campo oculto. Después, el contenido descifrado pasa por la misma validación estricta que una copia normal.
+- La copia sin cifrar sigue disponible si el usuario la elige explícitamente, con aviso. Úsala solo en lugares que controlas por completo.
+- **La contraseña no se puede recuperar.** Si la olvidas, la copia no se puede abrir. Guárdala en un gestor de contraseñas.
+- Ninguna copia incluye el token de Google, la clave del Atajo ni el hash del PIN.
 - En iPhone y en la mayoría de nubes personales (iCloud, Google Drive) el cifrado en reposo lo aplica el propio proveedor; el punto débil es la cuenta que lo protege — de ahí la importancia de tener **MFA activo** en esa cuenta.
 
 ### 12.5 Pruebas de restauración

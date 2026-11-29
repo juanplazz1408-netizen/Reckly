@@ -88,7 +88,9 @@
   // Sheets podría interpretarlo como fórmula al usar valueInputOption=USER_ENTERED.
   function sheetSafe(str){
     const s = (str===null || str===undefined) ? '' : String(str);
-    return /^[=+\-@]/.test(s) ? ("'" + s) : s;
+    // = + - @ inician fórmulas; tabulador y retorno de carro al inicio también se
+    // neutralizan (recomendación OWASP para inyección en hojas de cálculo).
+    return /^[=+\-@\t\r]/.test(s) ? ("'" + s) : s;
   }
   function cleanText(value, max=200){
     return typeof value === 'string' ? value.trim().slice(0,max) : '';
@@ -103,6 +105,8 @@
   }
   function safeColor(value){ return SAFE_COLORS.has(value) ? value : ''; }
   function safeEmoji(value){ return SAFE_EMOJIS.has(value) ? value : ''; }
+  // Defensa en profundidad: todo emoji que llega a innerHTML pasa otra vez por la lista blanca.
+  function emojiPrefijo(value){ const e = safeEmoji(value); return e ? e + ' ' : ''; }
   function safeDate(value){
     const date = new Date(value);
     return Number.isFinite(date.getTime()) ? date.toISOString() : new Date().toISOString();
@@ -114,6 +118,384 @@
   function readJson(value){
     try{ return value ? JSON.parse(value) : null; }catch(e){ return null; }
   }
+
+  // ---------- Criptografía local (Web Crypto API) ----------
+  // Todo se hace con la Web Crypto API nativa del navegador; nada de criptografía propia.
+  const PBKDF2_ITER = 600000; // recomendación OWASP 2023+ para PBKDF2-HMAC-SHA256
+  function b64(bytes){
+    const a = new Uint8Array(bytes); let s = '';
+    for(let i=0;i<a.length;i++) s += String.fromCharCode(a[i]);
+    return btoa(s);
+  }
+  function b64url(bytes){ return b64(bytes).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); }
+  function deB64(str){
+    if(typeof str !== 'string' || str.length > 8000000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(str)) throw new Error('base64 inválido');
+    const s = atob(str); const a = new Uint8Array(s.length);
+    for(let i=0;i<s.length;i++) a[i] = s.charCodeAt(i);
+    return a;
+  }
+  function aleatorio(n){ const a = new Uint8Array(n); crypto.getRandomValues(a); return a; }
+  function igualesTiempoConstante(a, b){
+    if(a.length !== b.length) return false;
+    let d = 0; for(let i=0;i<a.length;i++) d |= a[i] ^ b[i];
+    return d === 0;
+  }
+  async function baseClave(secreto){
+    return crypto.subtle.importKey('raw', new TextEncoder().encode(secreto), 'PBKDF2', false, ['deriveBits','deriveKey']);
+  }
+  async function derivarBits(secreto, salt, iter){
+    const base = await baseClave(secreto);
+    return new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2', hash:'SHA-256', salt, iterations: iter}, base, 256));
+  }
+  async function derivarClaveAES(secreto, salt, iter){
+    const base = await baseClave(secreto);
+    return crypto.subtle.deriveKey({name:'PBKDF2', hash:'SHA-256', salt, iterations: iter}, base, {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
+  }
+
+  // Copias de seguridad cifradas: AES-256-GCM, clave PBKDF2-SHA256 (600.000 iteraciones,
+  // sal aleatoria de 16 bytes), IV aleatorio de 12 bytes. El encabezado va como "datos
+  // adicionales autenticados": cambiar cualquier byte hace fallar el descifrado.
+  const BACKUP_AAD = 'reckly-backup-cifrado:1';
+  async function cifrarCopia(objeto, password){
+    const salt = aleatorio(16), iv = aleatorio(12);
+    const key = await derivarClaveAES(password, salt, PBKDF2_ITER);
+    const ct = await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData: new TextEncoder().encode(BACKUP_AAD)}, key, new TextEncoder().encode(JSON.stringify(objeto)));
+    return {
+      formato:'reckly-backup-cifrado', version:1,
+      kdf:{alg:'PBKDF2-SHA256', iteraciones:PBKDF2_ITER, salt:b64(salt)},
+      cifrado:{alg:'AES-256-GCM', iv:b64(iv), datos:b64(ct)}
+    };
+  }
+  async function descifrarCopia(env, password){
+    if(!env || env.version !== 1 || !env.kdf || !env.cifrado || env.kdf.alg !== 'PBKDF2-SHA256' || env.cifrado.alg !== 'AES-256-GCM') throw new Error('Formato de copia cifrada no reconocido');
+    const iter = env.kdf.iteraciones;
+    if(!Number.isInteger(iter) || iter < 100000 || iter > 5000000) throw new Error('Parámetros de cifrado inválidos');
+    const salt = deB64(env.kdf.salt), iv = deB64(env.cifrado.iv), datos = deB64(env.cifrado.datos);
+    if(salt.length !== 16 || iv.length !== 12 || datos.length < 17) throw new Error('Parámetros de cifrado inválidos');
+    const key = await derivarClaveAES(password, salt, iter);
+    const pt = await crypto.subtle.decrypt({name:'AES-GCM', iv, additionalData: new TextEncoder().encode(BACKUP_AAD)}, key, datos);
+    return JSON.parse(new TextDecoder().decode(pt));
+  }
+
+  // ---------- Ventana para pedir contraseñas / PIN ----------
+  // Campo tipo password (no se ve en pantalla), a diferencia de prompt().
+  function pedirSecreto(o){
+    return new Promise(resolve=>{
+      const ov = document.getElementById('overlaySecreto');
+      const i1 = document.getElementById('secreto1'), i2 = document.getElementById('secreto2');
+      const err = document.getElementById('secretoError');
+      const ok = document.getElementById('secretoAceptar'), cancel = document.getElementById('secretoCancelar');
+      document.getElementById('secretoTitulo').textContent = o.titulo || 'Contraseña';
+      document.getElementById('secretoTexto').textContent = o.texto || '';
+      document.getElementById('secreto2Campo').style.display = o.confirmar ? 'block' : 'none';
+      [i1, i2].forEach(i=>{
+        i.value = '';
+        i.inputMode = o.digitos ? 'numeric' : 'text';
+        i.setAttribute('autocomplete', o.nuevo ? 'new-password' : 'current-password');
+        i.maxLength = o.maximo || 200;
+      });
+      err.textContent = '';
+      const cerrar = (valor)=>{
+        ov.classList.remove('show');
+        ok.onclick = null; cancel.onclick = null; i1.onkeydown = null; i2.onkeydown = null;
+        i1.value = ''; i2.value = '';
+        resolve(valor);
+      };
+      ok.onclick = ()=>{
+        const v = i1.value;
+        if(o.digitos && !/^\d*$/.test(v)){ err.textContent = 'Usa solo números.'; return; }
+        if(v.length < (o.minimo || 1)){ err.textContent = 'Debe tener al menos '+(o.minimo || 1)+' '+(o.digitos ? 'dígitos' : 'caracteres')+'.'; return; }
+        if(o.maximo && v.length > o.maximo){ err.textContent = 'Es demasiado largo.'; return; }
+        if(o.confirmar && v !== i2.value){ err.textContent = 'No coinciden. Escríbelo igual en los dos campos.'; return; }
+        if(o.validar){ const e = o.validar(v); if(e){ err.textContent = e; return; } }
+        cerrar(v);
+      };
+      cancel.onclick = ()=>cerrar(null);
+      const enter = ev=>{ if(ev.key === 'Enter'){ ev.preventDefault(); ok.click(); } };
+      i1.onkeydown = enter; i2.onkeydown = enter;
+      ov.classList.add('show');
+      setTimeout(()=>{ try{ i1.focus(); }catch(e){} }, 60);
+    });
+  }
+
+  // ---------- Bloqueo de la app (PIN + Face ID / Touch ID) ----------
+  // Protege frente a quien tenga el teléfono desbloqueado en la mano. El PIN nunca se
+  // guarda: solo un hash PBKDF2-SHA256 con sal aleatoria. Tras 5 fallos hay esperas
+  // crecientes (30 s, 60 s, 2 min… hasta 15 min) que sobreviven a cerrar la app.
+  // Face ID / Touch ID usa WebAuthn (llave de acceso del dispositivo); el dato biométrico
+  // nunca sale del sistema operativo.
+  const LOCK_KEY = 'finanzas-lock';
+  const AUTO_LOCK_OPCIONES = [0, 60000, 300000];
+  let bloqueada = false;
+  let ocultaDesde = 0;
+  const trasDesbloqueo = new Map();
+
+  function leerLock(){
+    const c = readJson(localStorage.getItem(LOCK_KEY));
+    if(!c || typeof c !== 'object' || c.v !== 1) return null;
+    try{
+      if(deB64(c.salt).length !== 16 || deB64(c.hash).length !== 32) return null;
+    }catch(e){ return null; }
+    return {
+      v:1, salt:c.salt, hash:c.hash,
+      iter: Number.isInteger(c.iter) && c.iter >= 100000 && c.iter <= 5000000 ? c.iter : PBKDF2_ITER,
+      webauthnId: typeof c.webauthnId === 'string' && /^[A-Za-z0-9+/]{16,1400}={0,2}$/.test(c.webauthnId) ? c.webauthnId : null,
+      autoMs: AUTO_LOCK_OPCIONES.includes(c.autoMs) ? c.autoMs : 60000,
+      fallos: Number.isInteger(c.fallos) && c.fallos >= 0 ? Math.min(c.fallos, 1000) : 0,
+      esperaHasta: Number.isFinite(c.esperaHasta) ? c.esperaHasta : 0
+    };
+  }
+  function guardarLock(c){
+    try{ if(c) localStorage.setItem(LOCK_KEY, JSON.stringify(c)); else localStorage.removeItem(LOCK_KEY); }catch(e){}
+  }
+  function pinDebil(p){
+    if(/^(\d)\1+$/.test(p)) return true;
+    const asc = '01234567890123456789', desc = '98765432109876543210';
+    if(asc.includes(p) || desc.includes(p)) return true;
+    return /^(\d{2})\1+$/.test(p) || /^(\d{3})\1+$/.test(p);
+  }
+  async function verificarPin(pin, c){
+    const bits = await derivarBits(pin, deB64(c.salt), c.iter);
+    return igualesTiempoConstante(bits, deB64(c.hash));
+  }
+  async function crearLock(pin, anterior){
+    const salt = aleatorio(16);
+    const hash = await derivarBits(pin, salt, PBKDF2_ITER);
+    const c = {
+      v:1, salt:b64(salt), hash:b64(hash), iter:PBKDF2_ITER,
+      webauthnId: anterior ? anterior.webauthnId : null,
+      autoMs: anterior ? anterior.autoMs : 60000, fallos:0, esperaHasta:0
+    };
+    guardarLock(c);
+    return c;
+  }
+
+  function actualizarLockUI(){
+    const c = leerLock();
+    document.getElementById('lockBio').style.display = (c && c.webauthnId) ? 'flex' : 'none';
+    document.getElementById('btnLockNow').style.display = c ? 'flex' : 'none';
+  }
+  function bloquear(){
+    if(!leerLock()) return;
+    bloqueada = true;
+    document.documentElement.classList.add('bloqueada');
+    const app = document.getElementById('app');
+    if(app) app.inert = true;
+    document.getElementById('lockPin').value = '';
+    document.getElementById('lockMsg').textContent = '';
+    actualizarLockUI();
+  }
+  function desbloquear(){
+    bloqueada = false;
+    document.documentElement.classList.remove('bloqueada');
+    const app = document.getElementById('app');
+    if(app) app.inert = false;
+    document.getElementById('lockPin').value = '';
+    const c = leerLock();
+    if(c && (c.fallos || c.esperaHasta)){ c.fallos = 0; c.esperaHasta = 0; guardarLock(c); }
+    const tareas = Array.from(trasDesbloqueo.values());
+    trasDesbloqueo.clear();
+    tareas.forEach(fn=>{ try{ fn(); }catch(e){} });
+  }
+  // Acciones que muestran o cambian datos (Atajo, bandeja) esperan al desbloqueo.
+  function cuandoDesbloqueada(nombre, fn){
+    if(bloqueada) trasDesbloqueo.set(nombre, fn); else fn();
+  }
+
+  async function intentarPin(){
+    const c = leerLock();
+    if(!c){ desbloquear(); return; }
+    const msg = document.getElementById('lockMsg');
+    const pinEl = document.getElementById('lockPin');
+    const ahora = Date.now();
+    if(c.esperaHasta > ahora){
+      msg.textContent = 'Demasiados intentos. Espera ' + Math.ceil((c.esperaHasta - ahora)/1000) + ' s.';
+      return;
+    }
+    const pin = pinEl.value;
+    if(!/^\d{6,12}$/.test(pin)){ msg.textContent = 'El PIN tiene entre 6 y 12 dígitos.'; return; }
+    const btn = document.getElementById('lockEntrar');
+    btn.disabled = true;
+    msg.textContent = 'Verificando…';
+    try{
+      if(await verificarPin(pin, c)){
+        msg.textContent = '';
+        logSecurityEvent('unlock_success', 'PIN');
+        desbloquear();
+        return;
+      }
+      c.fallos += 1;
+      if(c.fallos >= 5) c.esperaHasta = Date.now() + Math.min(15*60000, 30000 * Math.pow(2, c.fallos - 5));
+      guardarLock(c);
+      logSecurityEvent('unlock_failure', 'PIN incorrecto (intento ' + c.fallos + ')');
+      pinEl.value = '';
+      msg.textContent = c.fallos >= 5
+        ? 'PIN incorrecto. Espera ' + Math.ceil((c.esperaHasta - Date.now())/1000) + ' s para intentar de nuevo.'
+        : 'PIN incorrecto. Te quedan ' + (5 - c.fallos) + ' intento(s) antes de tener que esperar.';
+    }catch(e){
+      msg.textContent = 'No se pudo verificar el PIN en este navegador.';
+    }finally{
+      btn.disabled = false;
+    }
+  }
+
+  async function biometriaDisponible(){
+    try{ return !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); }
+    catch(e){ return false; }
+  }
+  async function registrarBiometria(){
+    const cred = await navigator.credentials.create({publicKey:{
+      challenge: aleatorio(32),
+      rp: {name:'Reckly'},
+      user: {id: aleatorio(16), name:'Reckly', displayName:'Reckly'},
+      pubKeyCredParams: [{type:'public-key', alg:-7}, {type:'public-key', alg:-257}],
+      authenticatorSelection: {authenticatorAttachment:'platform', userVerification:'required', residentKey:'discouraged'},
+      timeout: 60000, attestation:'none'
+    }});
+    if(!cred || !cred.rawId) throw new Error('No se creó la llave');
+    return b64(cred.rawId);
+  }
+  async function desbloquearConBiometria(){
+    const c = leerLock();
+    if(!c || !c.webauthnId) return;
+    const msg = document.getElementById('lockMsg');
+    try{
+      const challenge = aleatorio(32);
+      const r = await navigator.credentials.get({publicKey:{
+        challenge, allowCredentials:[{type:'public-key', id: deB64(c.webauthnId)}],
+        userVerification:'required', timeout:60000
+      }});
+      if(!r || b64(r.rawId) !== c.webauthnId) throw new Error('Llave inesperada');
+      // Se comprueba que la respuesta corresponde a ESTE reto, a ESTE origen y que el
+      // sistema verificó al usuario (bandera UV del authenticatorData).
+      const cd = JSON.parse(new TextDecoder().decode(r.response.clientDataJSON));
+      if(cd.type !== 'webauthn.get' || cd.challenge !== b64url(challenge) || cd.origin !== location.origin) throw new Error('Respuesta inválida');
+      const flags = new Uint8Array(r.response.authenticatorData)[32];
+      if(!(flags & 0x04)) throw new Error('Sin verificación del usuario');
+      logSecurityEvent('unlock_success', 'Face ID / Touch ID');
+      desbloquear();
+    }catch(e){
+      logSecurityEvent('unlock_failure', 'Biometría: ' + ((e && e.name) || 'error'));
+      msg.textContent = 'No se pudo usar Face ID / Touch ID. Usa tu PIN.';
+    }
+  }
+
+  document.getElementById('lockEntrar').onclick = intentarPin;
+  document.getElementById('lockPin').addEventListener('keydown', ev=>{ if(ev.key === 'Enter'){ ev.preventDefault(); intentarPin(); } });
+  document.getElementById('lockBio').onclick = desbloquearConBiometria;
+  document.getElementById('btnLockNow').onclick = ()=>{ bloquear(); };
+  document.getElementById('lockOlvide').onclick = ()=>{
+    if(!confirm('Si olvidaste el PIN, la única salida es BORRAR todos los datos de Reckly en este dispositivo (cuentas, movimientos, tarjetas y ajustes).\n\nDespués podrás restaurar una copia de seguridad. Tu hoja de Google no se toca.\n\n¿Continuar?')) return;
+    const t = prompt('Para confirmar, escribe BORRAR');
+    if(t !== 'BORRAR'){ document.getElementById('lockMsg').textContent = 'No se borró nada.'; return; }
+    [STORE_KEY, SETTINGS_KEY, TOKEN_KEY, PENDING_KEY, LOCK_KEY].forEach(k=>{ try{ localStorage.removeItem(k); }catch(e){} });
+    logSecurityEvent('lock_reset', 'Datos locales borrados por PIN olvidado');
+    location.reload();
+  };
+
+  // Privacidad: al salir de la app el contenido se difumina (la vista previa del
+  // selector de apps no muestra saldos) y, si pasó el tiempo elegido, se bloquea.
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState === 'hidden'){
+      ocultaDesde = Date.now();
+      document.documentElement.classList.add('privacidad');
+      const c = leerLock();
+      if(c && c.autoMs === 0) bloquear();
+    } else {
+      document.documentElement.classList.remove('privacidad');
+      const c = leerLock();
+      if(c && !bloqueada && ocultaDesde && Date.now() - ocultaDesde >= c.autoMs) bloquear();
+    }
+  });
+
+  // ---------- Pantalla de ajustes del bloqueo ----------
+  async function renderBloqueoAjustes(){
+    const c = leerLock();
+    document.getElementById('bloqueoEstado').textContent = c
+      ? '🔒 Bloqueo activo. Reckly pide tu PIN' + (c.webauthnId ? ' o Face ID / Touch ID' : '') + ' al abrirse.'
+      : 'Sin bloqueo: cualquiera con tu teléfono desbloqueado puede abrir Reckly.';
+    document.getElementById('bloqueoEstado').className = 'atajo-estado' + (c ? ' on' : '');
+    document.getElementById('btnBloqueoActivar').textContent = c ? 'Cambiar PIN' : 'Activar bloqueo con PIN';
+    document.getElementById('bloqueoOpciones').style.display = c ? 'block' : 'none';
+    if(c){
+      document.getElementById('selAutoBloqueo').value = String(c.autoMs);
+      setSwitch('swBiometria', !!c.webauthnId);
+      document.getElementById('filaBiometria').style.display = (await biometriaDisponible()) ? 'flex' : 'none';
+    }
+    document.getElementById('bloqueoSettingsEstado').textContent = c ? 'Activo' : 'Desactivado';
+  }
+  async function pedirPinActual(c){
+    const pin = await pedirSecreto({titulo:'PIN actual', texto:'Confirma tu PIN actual para continuar.', digitos:true, minimo:6, maximo:12});
+    if(pin === null) return false;
+    if(await verificarPin(pin, c)) return true;
+    showToast('PIN incorrecto');
+    logSecurityEvent('unlock_failure', 'PIN incorrecto en ajustes de bloqueo');
+    return false;
+  }
+  document.getElementById('openBloqueo').onclick = ()=>{
+    toggleOverlay('overlaySettings', false);
+    renderBloqueoAjustes();
+    toggleOverlay('overlayBloqueo', true);
+  };
+  document.getElementById('closeBloqueo').onclick = ()=>toggleOverlay('overlayBloqueo', false);
+  document.getElementById('btnBloqueoActivar').onclick = async ()=>{
+    const actual = leerLock();
+    if(actual && !(await pedirPinActual(actual))) return;
+    const pin = await pedirSecreto({
+      titulo: actual ? 'Nuevo PIN' : 'Crea un PIN',
+      texto: 'De 6 a 12 dígitos. Evita fechas de nacimiento y secuencias como 123456.',
+      confirmar:true, digitos:true, minimo:6, maximo:12, nuevo:true,
+      validar: p=> pinDebil(p) ? 'Ese PIN es muy fácil de adivinar. Elige otro.' : ''
+    });
+    if(pin === null) return;
+    await crearLock(pin, actual);
+    logSecurityEvent(actual ? 'lock_pin_changed' : 'lock_enabled', 'Bloqueo con PIN');
+    actualizarLockUI();
+    renderBloqueoAjustes();
+    showToast(actual ? 'PIN cambiado' : '🔒 Bloqueo activado' + ((await biometriaDisponible()) ? '. También puedes activar Face ID / Touch ID.' : ''));
+  };
+  document.getElementById('swBiometria').onclick = async ()=>{
+    const c = leerLock();
+    if(!c) return;
+    if(c.webauthnId){
+      c.webauthnId = null;
+      guardarLock(c);
+      logSecurityEvent('lock_bio_disabled', 'Face ID / Touch ID desactivado');
+      renderBloqueoAjustes(); actualizarLockUI();
+      return;
+    }
+    try{
+      c.webauthnId = await registrarBiometria();
+      guardarLock(c);
+      logSecurityEvent('lock_bio_enabled', 'Face ID / Touch ID activado');
+      showToast('Face ID / Touch ID activado');
+    }catch(e){
+      showToast('No se pudo activar Face ID / Touch ID en este dispositivo');
+    }
+    renderBloqueoAjustes(); actualizarLockUI();
+  };
+  document.getElementById('selAutoBloqueo').onchange = (ev)=>{
+    const c = leerLock();
+    if(!c) return;
+    const v = Number(ev.target.value);
+    c.autoMs = AUTO_LOCK_OPCIONES.includes(v) ? v : 60000;
+    guardarLock(c);
+  };
+  document.getElementById('btnBloqueoDesactivar').onclick = async ()=>{
+    const c = leerLock();
+    if(!c || !(await pedirPinActual(c))) return;
+    guardarLock(null);
+    logSecurityEvent('lock_disabled', 'Bloqueo desactivado');
+    actualizarLockUI();
+    renderBloqueoAjustes();
+    showToast('Bloqueo desactivado');
+  };
+  document.getElementById('btnBloqueoAhora').onclick = ()=>{ toggleOverlay('overlayBloqueo', false); bloquear(); };
+
+  // Si el bloqueo está activo, la app arranca bloqueada (antes de mostrar cualquier dato).
+  actualizarLockUI();
+  if(leerLock()) bloquear();
+
   function sanitizeAutomaticos(items){
     if(!Array.isArray(items)) return [];
     return items.slice(0,MAX_RECORDS).flatMap(item=>{
@@ -176,7 +558,7 @@
   // "__proto__"/"constructor"/"prototype" ni claves desconocidas — evita
   // contaminación del prototipo si algún día esta clave se escribe desde
   // fuera del propio código (defensa en profundidad).
-  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty'];
+  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave'];
   const SHEET_ID_RE = /^[A-Za-z0-9_-]{20,100}$/;
   function safeMergeSettings(target, parsed){
     if(!parsed || typeof parsed !== 'object') return target;
@@ -192,6 +574,9 @@
     target.gridMov = Number.isInteger(target.gridMov) ? target.gridMov : undefined;
     target.gridSaldos = Number.isInteger(target.gridSaldos) ? target.gridSaldos : undefined;
     target.estiloVersion = Number.isInteger(target.estiloVersion) ? target.estiloVersion : undefined;
+    // Atajo del iPhone: solo una URL de Apps Script (/exec) y una clave hex de 48 caracteres.
+    target.atajoUrl = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,200}\/exec$/.test(target.atajoUrl || '') ? target.atajoUrl : '';
+    target.atajoClave = /^[a-f0-9]{48}$/.test(target.atajoClave || '') ? target.atajoClave : '';
     const columnMap = {};
     if(target.columnMap && typeof target.columnMap === 'object' && !Array.isArray(target.columnMap)){
       Object.keys(target.columnMap).slice(0,MAX_RECORDS).forEach(name=>{
@@ -317,7 +702,7 @@
     }
     const incluidas = data.cuentas.filter(c=>c.incluirTotal);
     const valores = incluidas.map(c=>Math.max(0, saldoCuenta(c.nombre)));
-    const colores = incluidas.map((c,i)=> c.color || COLORS[i % COLORS.length]);
+    const colores = incluidas.map((c,i)=> safeColor(c.color) || COLORS[i % COLORS.length]);
     const total = valores.reduce((a,b)=>a+b,0);
     const canvas = document.getElementById('donutChart');
     const emptyBox = document.getElementById('donutEmpty');
@@ -345,7 +730,7 @@
     document.getElementById('donutLegend').innerHTML = incluidas.map((c,i)=>{
       const val = valores[i];
       const pct = total>0 ? Math.round(val/total*100) : 0;
-      return `<div class="legend-row"><span class="legend-dot" style="background:${colores[i]}"></span><span class="legend-name">${c.emoji?c.emoji+' ':''}${escapeHtml(c.nombre)}</span><span class="legend-val num">${fmt(val)} · ${pct}%</span></div>`;
+      return `<div class="legend-row"><span class="legend-dot" style="background:${colores[i]}"></span><span class="legend-name">${emojiPrefijo(c.emoji)}${escapeHtml(c.nombre)}</span><span class="legend-val num">${fmt(val)} · ${pct}%</span></div>`;
     }).join('');
   }
 
@@ -373,7 +758,7 @@
     const datasets = data.cuentas.map((c,i)=>({
       label: c.nombre,
       data: series[c.nombre],
-      borderColor: c.color || COLORS[i % COLORS.length],
+      borderColor: safeColor(c.color) || COLORS[i % COLORS.length],
       backgroundColor: 'transparent',
       tension: 0.2, pointRadius: 2, pointHoverRadius: 4, borderWidth: 2
     }));
@@ -450,7 +835,7 @@
     if(!data.tarjetas.some(t=>t.nombre===tcGraficaSeleccionada)){
       tcGraficaSeleccionada = data.tarjetas.length ? data.tarjetas[0].nombre : null;
     }
-    sel.innerHTML = data.tarjetas.map(t=>`<option value="${escapeHtml(t.nombre)}" ${t.nombre===tcGraficaSeleccionada?'selected':''}>${t.emoji?t.emoji+' ':''}${escapeHtml(t.nombre)}</option>`).join('');
+    sel.innerHTML = data.tarjetas.map(t=>`<option value="${escapeHtml(t.nombre)}" ${t.nombre===tcGraficaSeleccionada?'selected':''}>${emojiPrefijo(t.emoji)}${escapeHtml(t.nombre)}</option>`).join('');
   }
 
   function renderDonutChartTC(){
@@ -752,9 +1137,9 @@
     grid.appendChild(addCard);
 
     const movSelectTC = document.getElementById('inMovTCTarjeta');
-    if(movSelectTC) movSelectTC.innerHTML = data.tarjetas.map(t=>`<option value="${escapeHtml(t.nombre)}">${t.emoji?t.emoji+' ':''}${escapeHtml(t.nombre)}</option>`).join('');
+    if(movSelectTC) movSelectTC.innerHTML = data.tarjetas.map(t=>`<option value="${escapeHtml(t.nombre)}">${emojiPrefijo(t.emoji)}${escapeHtml(t.nombre)}</option>`).join('');
     const cuentaSelectsTC = [document.getElementById('inMovTCCuentaPago'), document.getElementById('inCompraCuenta')];
-    cuentaSelectsTC.forEach(sel=>{ if(sel) sel.innerHTML = data.cuentas.map(c=>`<option value="${escapeHtml(c.nombre)}">${c.emoji?c.emoji+' ':''}${escapeHtml(c.nombre)}</option>`).join(''); });
+    cuentaSelectsTC.forEach(sel=>{ if(sel) sel.innerHTML = data.cuentas.map(c=>`<option value="${escapeHtml(c.nombre)}">${emojiPrefijo(c.emoji)}${escapeHtml(c.nombre)}</option>`).join(''); });
 
     const listTC = document.getElementById('movListTC');
     if(listTC){
@@ -822,7 +1207,7 @@
     grid.appendChild(addCard);
 
     const movSelect = document.getElementById('inMovCuenta');
-    movSelect.innerHTML = data.cuentas.map(c=>`<option value="${escapeHtml(c.nombre)}">${c.emoji?c.emoji+' ':''}${escapeHtml(c.nombre)}</option>`).join('');
+    movSelect.innerHTML = data.cuentas.map(c=>`<option value="${escapeHtml(c.nombre)}">${emojiPrefijo(c.emoji)}${escapeHtml(c.nombre)}</option>`).join('');
 
     const list = document.getElementById('movList');
     const recientes = [...data.movimientos].reverse().slice(0,30);
@@ -945,7 +1330,7 @@
     data.cuentas.forEach(c=>{
       const row = document.createElement('div');
       row.className = 'swrow';
-      row.innerHTML = `<span class="swlabel">${c.emoji?c.emoji+' ':''}${escapeHtml(c.nombre)}</span>
+      row.innerHTML = `<span class="swlabel">${emojiPrefijo(c.emoji)}${escapeHtml(c.nombre)}</span>
         <div class="swtoggle ${c.incluirTotal?'on':''}" data-id="${escapeHtml(c.id)}"><div class="knob"></div></div>`;
       row.querySelector('.swtoggle').onclick = ()=>{
         c.incluirTotal = !c.incluirTotal;
@@ -972,7 +1357,7 @@
     data.tarjetas.forEach(t=>{
       const row = document.createElement('div');
       row.className = 'swrow';
-      row.innerHTML = `<span class="swlabel">${t.emoji?t.emoji+' ':''}${escapeHtml(t.nombre)}</span>
+      row.innerHTML = `<span class="swlabel">${emojiPrefijo(t.emoji)}${escapeHtml(t.nombre)}</span>
         <div class="swtoggle ${t.incluirTotal?'on':''}" data-id="${escapeHtml(t.id)}"><div class="knob"></div></div>`;
       row.querySelector('.swtoggle').onclick = ()=>{
         t.incluirTotal = !t.incluirTotal;
@@ -990,29 +1375,9 @@
 
   // ---------- Ajustes ----------
   document.getElementById('btnSettings').onclick = ()=>{
-    const list = document.getElementById('shortcutAccountsList');
-    list.innerHTML = data.cuentas.length
-      ? data.cuentas.map(c=>`• ${escapeHtml(c.nombre)}`).join('<br>')
-      : 'Todavía no tienes cuentas creadas.';
+    document.getElementById('atajoSettingsEstado').textContent = atajoConfigurado() ? 'Activo' : 'Configurar';
+    document.getElementById('bloqueoSettingsEstado').textContent = leerLock() ? 'Activo' : 'Desactivado';
     toggleOverlay('overlaySettings', true);
-  };
-  document.getElementById('btnCopyAccounts').onclick = async ()=>{
-    if(!data.cuentas.length){ showToast('Todavía no tienes cuentas creadas'); return; }
-    const texto = data.cuentas.map(c=>c.nombre).join(', ');
-    try{ await navigator.clipboard.writeText(texto); showToast('Lista de cuentas copiada'); }
-    catch(e){ showToast('No se pudo copiar, selecciona el texto manualmente'); }
-  };
-  document.getElementById('shareShortcutHelp').onclick = async ()=>{
-    const baseUrl = window.location.origin + window.location.pathname;
-    const cuentasTxt = data.cuentas.length ? data.cuentas.map(c=>c.nombre).join(', ') : '(agrega cuentas primero)';
-    const texto = `Guía para el Atajo de Reckly\n\n1) Preguntar por entrada (Lista): Ingreso / Egreso\n2) Preguntar por entrada (Lista), cuentas exactas: ${cuentasTxt}\n3) Preguntar por entrada (Número): Monto\n4) Preguntar por entrada (Texto, opcional): Descripción\n5) Acción URL, arma:\n${baseUrl}?quickadd=1&tipo=[P1]&cuenta=[P2]&monto=[P3]&desc=[P4]\n6) Acción "Abrir URLs" con esa URL.\n7) Ancla el atajo al Centro de Control o pantalla de inicio.`;
-    if(navigator.share){
-      try{ await navigator.share({title:'Guía Atajo Reckly', text: texto}); }
-      catch(e){}
-    } else {
-      try{ await navigator.clipboard.writeText(texto); showToast('Guía copiada (compartir no disponible aquí)'); }
-      catch(e){ showToast('No se pudo compartir ni copiar'); }
-    }
   };
   document.getElementById('cancelSettings').onclick = ()=>toggleOverlay('overlaySettings', false);
   // ---------- Copia de seguridad local (exportar / restaurar) ----------
@@ -1020,8 +1385,19 @@
   // Google guarda los movimientos, pero NO las cuentas, tarjetas, saldos iniciales
   // ni programaciones — por eso esta copia es la única vía real de recuperación
   // ante pérdida del teléfono o borrado del almacenamiento del navegador.
-  document.getElementById('btnExportBackup').onclick = ()=>{
+  document.getElementById('btnExportBackup').onclick = async ()=>{
     try{
+      // Por defecto la copia se cifra (AES-256-GCM con clave derivada de una contraseña).
+      // Una copia en texto plano expone todo el detalle financiero si el archivo se filtra.
+      const cifrar = confirm('¿Proteger la copia con una contraseña? (Recomendado)\n\nAceptar: copia cifrada (AES-256). Necesitarás la contraseña para restaurarla; si la olvidas, la copia no se puede abrir.\nCancelar: copia sin cifrar (cualquiera que tenga el archivo puede leerla).');
+      let password = null;
+      if(cifrar){
+        password = await pedirSecreto({
+          titulo:'Contraseña de la copia', texto:'Mínimo 10 caracteres. Guárdala en un lugar seguro: sin ella la copia no se puede restaurar.',
+          confirmar:true, minimo:10, maximo:200, nuevo:true
+        });
+        if(password === null) return;
+      }
       const backup = {
         formato: 'reckly-backup',
         version: 1,
@@ -1034,19 +1410,23 @@
           columnMap: settings.columnMap || {}
         }
       };
-      // Nunca se incluye el token de acceso de Google en la copia.
-      const blob = new Blob([JSON.stringify(backup, null, 2)], {type:'application/json'});
+      // Nunca se incluyen el token de Google, la clave del Atajo ni el PIN en la copia.
+      showToast(password ? 'Cifrando la copia…' : 'Generando la copia…');
+      const contenido = password ? await cifrarCopia(backup, password) : backup;
+      password = null;
+      const blob = new Blob([JSON.stringify(contenido, null, 2)], {type:'application/json'});
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      const hoy = new Date().toISOString().slice(0,10);
+      const hoy = dayKey(new Date());
       a.href = url;
-      a.download = `reckly-backup-${hoy}.json`;
+      a.download = cifrar ? `reckly-backup-cifrado-${hoy}.json` : `reckly-backup-${hoy}.json`;
+      a.rel = 'noopener';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       setTimeout(()=>URL.revokeObjectURL(url), 1000);
-      logSecurityEvent('backup_exported', 'Copia de seguridad local generada');
-      showToast('Copia descargada. Guárdala en un lugar seguro.');
+      logSecurityEvent('backup_exported', cifrar ? 'Copia cifrada generada' : 'Copia SIN cifrar generada');
+      showToast(cifrar ? 'Copia cifrada descargada. Guarda la contraseña aparte.' : 'Copia descargada SIN cifrar. Guárdala en un lugar seguro.');
     }catch(e){
       showError((e && e.message) ? e.message : 'Error desconocido', 'No se pudo generar la copia');
     }
@@ -1071,13 +1451,27 @@
     }
     const reader = new FileReader();
     reader.onerror = ()=> showToast('No se pudo leer el archivo');
-    reader.onload = ()=>{
+    reader.onload = async ()=>{
       let parsed;
       try{ parsed = JSON.parse(reader.result); }
       catch(e){
         logSecurityEvent('backup_import_rejected', 'JSON inválido');
         showToast('El archivo no es una copia válida de Reckly');
         return;
+      }
+      // Copia cifrada: se pide la contraseña y se descifra. AES-GCM autentica el
+      // contenido, así que una copia alterada o una contraseña incorrecta se rechazan.
+      if(parsed && parsed.formato === 'reckly-backup-cifrado'){
+        const password = await pedirSecreto({titulo:'Copia cifrada', texto:'Escribe la contraseña con la que protegiste esta copia.', minimo:1, maximo:200});
+        if(password === null) return;
+        try{
+          showToast('Descifrando…');
+          parsed = await descifrarCopia(parsed, password);
+        }catch(e){
+          logSecurityEvent('backup_import_rejected', 'No se pudo descifrar');
+          showToast('Contraseña incorrecta o copia dañada');
+          return;
+        }
       }
       // Validación estricta del contenido: se valida la estructura real,
       // nunca se confía en el archivo solo por su nombre o extensión.
@@ -1175,6 +1569,7 @@
     if(settings.tcActivado) renderGraficasTC();
     programarSync();
     showToast((a||b) ? 'Se registraron movimientos programados ✅' : 'Ya está todo al día ✅');
+    importarBandeja({forzar:true, silencioso:true});
   };
   document.getElementById('btnTC').onclick = ()=>{
     setSwitch('swTcActivado', settings.tcActivado);
@@ -1182,52 +1577,380 @@
   };
   document.getElementById('closeOverlayTC').onclick = ()=>toggleOverlay('overlayTC', false);
 
-  // ---------- Guías: Centro de Control / Widget ----------
-  function guideStepsHtml(steps){
-    return steps.map((s,i)=>`
-      <div class="guide-step">
-        <div class="guide-num">${i+1}</div>
-        <div>
-          <div class="guide-step-title">${s.title}</div>
-          <div class="guide-step-desc">${s.desc}</div>
-        </div>
-      </div>`).join('');
+  // ---------- Atajo del iPhone: registrar sin abrir la app ----------
+  // Cómo funciona:
+  // 1) En la hoja Reckly del usuario vive un pequeño script de Google Apps Script
+  //    (la "bandeja"), publicado como aplicación web y protegido con una clave secreta.
+  // 2) El Atajo de iOS (Centro de Control / widget) le envía el movimiento a la
+  //    bandeja con "Obtener contenido de URL", sin abrir Reckly.
+  // 3) Cada vez que Reckly se abre o vuelve al frente, lee la bandeja, importa los
+  //    movimientos y le confirma cuáles ya trajo para que los borre.
+  // No usa el token OAuth de la app (que vence en ~1 hora): solo la clave del atajo.
+  // En el iPhone la app de la pantalla de inicio y Safari no comparten datos, por eso
+  // el atajo antiguo (?quickadd=...) no servía para la app instalada.
+  const ATAJO_URL_RE = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,200}\/exec$/;
+  const ATAJO_CLAVE_RE = /^[a-f0-9]{48}$/;
+  const ATAJO_ID_RE = /^[A-Za-z0-9-]{8,60}$/;
+  // Versión del código de la bandeja. Si la del usuario es más vieja, se le pide actualizarla.
+  const BANDEJA_VERSION = 2;
+  let avisoVersionBandeja = false;
+
+  function atajoConfigurado(){
+    return ATAJO_URL_RE.test(settings.atajoUrl || '') && ATAJO_CLAVE_RE.test(settings.atajoClave || '');
   }
-  function buildShortcutSteps(){
-    const baseUrl = window.location.origin + window.location.pathname;
-    const cuentasTxtRaw = data.cuentas.length ? data.cuentas.map(c=>c.nombre).join(', ') : '(agrega tus cuentas primero para tener nombres que usar aquí)';
-    const cuentasTxt = escapeHtml(cuentasTxtRaw);
-    const baseUrlSafe = escapeHtml(baseUrl);
-    return [
-      {title:'Crea un Atajo nuevo', desc:'Abre la app <b>Atajos</b> de Apple &gt; toca + &gt; "Atajo nuevo".'},
-      {title:'Pregunta el tipo', desc:'Agrega "Preguntar por entrada" tipo <b>Lista</b>: "¿Ingreso o Egreso?" con opciones Ingreso y Egreso.'},
-      {title:'Pregunta la cuenta', desc:'Agrega otra "Preguntar por entrada" tipo <b>Lista</b>: "¿Qué cuenta?" con estas opciones exactas: <code>'+cuentasTxt+'</code>'},
-      {title:'Pregunta el monto', desc:'Agrega "Preguntar por entrada" tipo <b>Número</b>: "¿Monto?". Opcional: una cuarta tipo Texto para la descripción.'},
-      {title:'Arma la URL', desc:'Agrega la acción <b>URL</b> con: <code>'+baseUrlSafe+'?quickadd=1&tipo=[P1]&cuenta=[P2]&monto=[P3]&desc=[P4]</code>, insertando cada variable de las preguntas anteriores en su lugar.'},
-      {title:'Abre la URL', desc:'Agrega la acción <b>"Abrir URLs"</b> usando esa URL armada. Nombra el atajo, por ejemplo "Registrar movimiento".'}
-    ];
+  function asegurarClaveAtajo(){
+    if(!ATAJO_CLAVE_RE.test(settings.atajoClave || '')){
+      const bytes = new Uint8Array(24);
+      crypto.getRandomValues(bytes);
+      settings.atajoClave = Array.from(bytes, b=>b.toString(16).padStart(2,'0')).join('');
+      saveSettingsLS();
+    }
+    return settings.atajoClave;
   }
-  function openGuideCC(){
-    const steps = buildShortcutSteps().concat([
-      {title:'Activa el módulo en Ajustes', desc:'Ve a <b>Ajustes del iPhone &gt; Centro de Control</b>, y agrega el módulo <b>"Accesos Directos"</b> si no está ya en tu Centro de Control (con el botón + verde).'},
-      {title:'Úsalo desde el Centro de Control', desc:'Abre el Centro de Control (desliza desde la esquina superior derecha), toca el ícono de Accesos Directos, y elige "Registrar movimiento". Ahí mismo, sin abrir la app, te va a preguntar tipo, cuenta y monto.'}
-    ]);
-    document.getElementById('guideCCSteps').innerHTML = guideStepsHtml(steps);
-    toggleOverlay('overlayGuideCC', true);
+
+  // Código de la bandeja que el usuario pega en Extensiones › Apps Script de su hoja.
+  function codigoBandeja(clave){
+    return `// Reckly · Bandeja del Atajo del iPhone
+// Pegar en la hoja "Reckly": Extensiones > Apps Script. Luego:
+// Implementar > Nueva implementación > Aplicación web
+//   Ejecutar como: Yo   ·   Quién tiene acceso: Cualquier usuario
+// La clave de abajo es secreta: no compartas este código ni la URL.
+const CLAVE = '${clave}';
+const VERSION = ${BANDEJA_VERSION};
+const HOJA = 'Bandeja';
+const MAX_PENDIENTES = 500;
+const MAX_CUERPO = 4096;          // bytes máximos por petición
+const MAX_AGREGAR_MINUTO = 20;    // movimientos nuevos por minuto
+// No hay bloqueo por intentos fallidos a propósito: la clave tiene 192 bits (adivinarla
+// es inviable) y un bloqueo global permitiría a cualquiera con la URL dejar sin servicio
+// al dueño enviando claves falsas.
+
+// No revela nada útil a quien abra la URL en un navegador.
+function doGet() {
+  return salida_({ ok: true });
+}
+
+function doPost(e) {
+  const cuerpo = (e && e.postData && e.postData.contents) || '';
+  if (cuerpo.length > MAX_CUERPO) return salida_({ ok: false, error: 'Solicitud demasiado grande' });
+  let p;
+  try { p = JSON.parse(cuerpo || '{}'); }
+  catch (err) { return salida_({ ok: false, error: 'Datos inválidos' }); }
+  if (!p || typeof p !== 'object' || typeof p.clave !== 'string' || !igual_(p.clave, CLAVE)) {
+    return salida_({ ok: false, error: 'Clave incorrecta' });
   }
-  function openGuideWidget(){
-    const steps = buildShortcutSteps().concat([
-      {title:'Mantén presionada la pantalla de inicio', desc:'En cualquier parte vacía de tu pantalla de inicio, mantén el dedo hasta que los íconos empiecen a moverse, y toca el + arriba a la izquierda.'},
-      {title:'Busca el widget de Atajos', desc:'Busca "Atajos" en la lista, elige un tamaño (el pequeño alcanza para un solo botón), y toca "Añadir widget".'},
-      {title:'Asigna tu atajo al widget', desc:'Mantén presionado el widget recién agregado &gt; Editar Atajo &gt; elige "Registrar movimiento". Listo: ahora es un ícono en tu pantalla de inicio, sin pasar por el Centro de Control.'}
-    ]);
-    document.getElementById('guideWidgetSteps').innerHTML = guideStepsHtml(steps);
-    toggleOverlay('overlayGuideWidget', true);
+  const cache = CacheService.getScriptCache();
+  const minuto = Math.floor(Date.now() / 60000);
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return salida_({ ok: false, error: 'Ocupado, intenta de nuevo' });
+  try {
+    if (p.accion === 'agregar') {
+      if (contador_(cache, 'agregar_' + minuto, 1) > MAX_AGREGAR_MINUTO) {
+        return salida_({ ok: false, error: 'Demasiados movimientos seguidos, espera un minuto' });
+      }
+      return agregar_(p);
+    }
+    if (p.accion === 'leer') return leer_();
+    if (p.accion === 'confirmar') return confirmar_(p);
+    return salida_({ ok: false, error: 'Acción desconocida' });
+  } finally {
+    lock.releaseLock();
   }
-  document.getElementById('openGuideCC').onclick = openGuideCC;
-  document.getElementById('openGuideWidget').onclick = openGuideWidget;
-  document.getElementById('closeGuideCC').onclick = ()=>toggleOverlay('overlayGuideCC', false);
-  document.getElementById('closeGuideWidget').onclick = ()=>toggleOverlay('overlayGuideWidget', false);
+}
+
+// Comparación en tiempo constante (no revela por tiempos cuántos caracteres coinciden).
+function igual_(a, b) {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+// Contador por minuto en la caché del script (límite de frecuencia).
+function contador_(cache, clave, suma) {
+  const n = Number(cache.get(clave) || 0) + suma;
+  if (suma) cache.put(clave, String(n), 120);
+  return n;
+}
+
+function hoja_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(HOJA);
+  if (!sh) {
+    sh = ss.insertSheet(HOJA);
+    sh.appendRow(['id', 'fecha', 'tipo', 'cuenta', 'monto', 'descripcion']);
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+// Texto limpio y sin fórmulas (un texto que empieza por = + - @ se guarda como texto).
+function texto_(v, max) {
+  const s = String(v === null || v === undefined ? '' : v).trim().slice(0, max);
+  return /^[=+\\-@\\t\\r]/.test(s) ? "'" + s : s;
+}
+
+// Acepta 25000, "25000", "25.000" o "25000,50".
+function monto_(v) {
+  if (typeof v === 'number') return v;
+  let s = String(v || '').replace(/[\\s$]/g, '');
+  if (!/^\\d[\\d.,]*$/.test(s)) return NaN;
+  if (s.indexOf(',') >= 0 && s.indexOf('.') >= 0) {
+    s = s.lastIndexOf(',') > s.lastIndexOf('.') ? s.replace(/\\./g, '').replace(',', '.') : s.replace(/,/g, '');
+  } else if (s.indexOf(',') >= 0) {
+    s = /^\\d{1,3}(,\\d{3})+$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.');
+  } else if (/^\\d{1,3}(\\.\\d{3})+$/.test(s)) {
+    s = s.replace(/\\./g, '');
+  }
+  return Number(s);
+}
+
+function miles_(n) {
+  return String(Math.round(n)).replace(/\\B(?=(\\d{3})+(?!\\d))/g, '.');
+}
+
+function agregar_(p) {
+  const t = String(p.tipo || '').trim().toLowerCase();
+  const tipo = t === 'ingreso' ? 'Ingreso' : t === 'egreso' ? 'Egreso' : '';
+  const cuenta = texto_(p.cuenta, 60);
+  const monto = monto_(p.monto);
+  if (!tipo) return salida_({ ok: false, error: 'El tipo debe ser Ingreso o Egreso' });
+  if (!cuenta) return salida_({ ok: false, error: 'Falta la cuenta' });
+  if (!isFinite(monto) || monto <= 0 || monto > 1e12) return salida_({ ok: false, error: 'Monto inválido' });
+  const sh = hoja_();
+  if (sh.getLastRow() - 1 >= MAX_PENDIENTES) {
+    return salida_({ ok: false, error: 'La bandeja está llena: abre Reckly para importar los movimientos' });
+  }
+  sh.appendRow([Utilities.getUuid(), new Date().toISOString(), tipo, cuenta, monto, texto_(p.desc, 200)]);
+  const cuentaVisible = cuenta.charAt(0) === "'" ? cuenta.slice(1) : cuenta;
+  return salida_({ ok: true, mensaje: '✅ ' + tipo + ' de $ ' + miles_(monto) + ' en ' + cuentaVisible + '. Se verá en Reckly al abrirla.' });
+}
+
+function leer_() {
+  const sh = hoja_();
+  const n = sh.getLastRow() - 1;
+  if (n <= 0) return salida_({ ok: true, version: VERSION, movimientos: [] });
+  const filas = sh.getRange(2, 1, n, 6).getValues();
+  const movimientos = filas.filter(function (r) { return r[0]; }).map(function (r) {
+    return {
+      id: String(r[0]),
+      fecha: r[1] instanceof Date ? r[1].toISOString() : String(r[1]),
+      tipo: String(r[2]),
+      cuenta: String(r[3]),
+      monto: Number(r[4]),
+      desc: String(r[5])
+    };
+  });
+  return salida_({ ok: true, version: VERSION, movimientos: movimientos });
+}
+
+function confirmar_(p) {
+  const ids = Array.isArray(p.ids) ? p.ids.slice(0, MAX_PENDIENTES).map(String) : [];
+  if (!ids.length) return salida_({ ok: true, borrados: 0 });
+  const sh = hoja_();
+  const n = sh.getLastRow() - 1;
+  if (n <= 0) return salida_({ ok: true, borrados: 0 });
+  const col = sh.getRange(2, 1, n, 1).getValues();
+  let borrados = 0;
+  for (let i = col.length - 1; i >= 0; i--) {
+    if (ids.indexOf(String(col[i][0])) >= 0) { sh.deleteRow(i + 2); borrados++; }
+  }
+  return salida_({ ok: true, borrados: borrados });
+}
+
+function salida_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+`;
+  }
+
+  // Llamada a la bandeja. text/plain evita la "preflight" de CORS que Apps Script no
+  // admite, y credentials:'omit' evita que Google redirija a una sesión de navegador.
+  async function llamarBandeja(cuerpo, url){
+    const destino = url || settings.atajoUrl;
+    if(!ATAJO_URL_RE.test(destino || '')) throw new Error('La URL de la bandeja no es válida');
+    let res;
+    try{
+      res = await fetch(destino, {
+        method:'POST', redirect:'follow', credentials:'omit',
+        headers:{'Content-Type':'text/plain;charset=utf-8'},
+        body: JSON.stringify(Object.assign({clave: settings.atajoClave}, cuerpo))
+      });
+    }catch(e){
+      throw new Error('No se pudo contactar la bandeja. Revisa tu conexión y que la implementación sea "Aplicación web" con acceso "Cualquier usuario".');
+    }
+    let j = null;
+    try{ j = await res.json(); }catch(e){}
+    if(!res.ok) throw new Error('La bandeja respondió HTTP '+res.status);
+    if(!j || typeof j !== 'object') throw new Error('La bandeja respondió algo inesperado. Revisa que el acceso sea "Cualquier usuario" y que pegaste la URL que termina en /exec.');
+    if(!j.ok) throw new Error(cleanText(String(j.error || 'Error de la bandeja'), 200));
+    return j;
+  }
+
+  let bandejaEnCurso = false;
+  let bandejaUltima = 0;
+  async function importarBandeja(opciones){
+    const o = opciones || {};
+    if(!atajoConfigurado()) return null;
+    // Con la app bloqueada no se importa ni se muestra nada: se hace al desbloquear.
+    if(bloqueada){ cuandoDesbloqueada('bandeja', ()=>importarBandeja({forzar:true, silencioso:true})); return null; }
+    if(bandejaEnCurso) return null;
+    if(!o.forzar && Date.now() - bandejaUltima < 15000) return null;
+    bandejaEnCurso = true;
+    bandejaUltima = Date.now();
+    try{
+      const j = await llamarBandeja({accion:'leer'});
+      if(!(Number(j.version) >= BANDEJA_VERSION) && !avisoVersionBandeja){
+        avisoVersionBandeja = true;
+        setTimeout(()=>showToast('🔐 Hay una versión más segura del código de la bandeja: Ajustes › ⚡ › Copiar código, pégalo en Apps Script e implementa una nueva versión'), 2600);
+      }
+      const lista = Array.isArray(j.movimientos) ? j.movimientos.slice(0, 500) : [];
+      const procesados = [];
+      const sinCuenta = new Set();
+      const nuevos = [];
+      lista.forEach(r=>{
+        if(!r || typeof r !== 'object') return;
+        const id = String(r.id || '');
+        if(!ATAJO_ID_RE.test(id)) return;
+        // Id corto y estable (≤ 40 caracteres, el máximo que conserva sanitizeData):
+        // evita importar dos veces el mismo movimiento si la confirmación falla.
+        const movId = ('a' + id.replace(/-/g,'')).slice(0, 40);
+        if(data.movimientos.some(m=>m.id === movId)){ procesados.push(id); return; }
+        const tipo = r.tipo === 'Ingreso' || r.tipo === 'Egreso' ? r.tipo : '';
+        const monto = safePositiveAmount(r.monto);
+        if(!tipo || !monto){ procesados.push(id); return; } // dañado: se descarta
+        const nombre = cleanText(String(r.cuenta || ''), 60);
+        const cuenta = data.cuentas.find(c=>c.nombre === nombre) || data.cuentas.find(c=>c.nombre.toLowerCase() === nombre.toLowerCase());
+        if(!cuenta){ if(nombre) sinCuenta.add(nombre); return; } // se queda en la bandeja
+        const fecha = safeDate(r.fecha);
+        const m = {
+          id: movId, tipo, cuenta: cuenta.nombre, monto,
+          descripcion: cleanText(String(r.desc || '')), categoria: '', groupId: null,
+          fecha, fechaLabel: new Date(fecha).toLocaleDateString('es-CO', {day:'2-digit', month:'short'})
+        };
+        data.movimientos.push(m);
+        nuevos.push(m);
+        procesados.push(id);
+      });
+      if(nuevos.length){
+        save();
+        nuevos.forEach(m=> encolarMovimientoSheet(m));
+        render();
+        programarSync();
+      }
+      if(procesados.length){
+        try{ await llamarBandeja({accion:'confirmar', ids: procesados}); }
+        catch(e){ logSecurityEvent('atajo_bandeja_error', 'confirmar: '+errorTexto(e)); }
+      }
+      const avisos = [];
+      if(nuevos.length){
+        avisos.push('⚡ ' + nuevos.length + ' movimiento(s) del atajo importados');
+        const negativas = [...new Set(nuevos.map(m=>m.cuenta))].filter(n=>saldoCuenta(n) < 0);
+        if(negativas.length) avisos.push('quedó saldo negativo en ' + negativas.join(', '));
+      }
+      if(sinCuenta.size) avisos.push('hay movimientos del atajo para una cuenta que no existe (' + [...sinCuenta].join(', ') + '): crea o renombra la cuenta y toca 🔄');
+      if(avisos.length) showToast(avisos.join(' · '));
+      if(nuevos.length) logSecurityEvent('atajo_importado', nuevos.length + ' movimiento(s)');
+      return { nuevos: nuevos.length, sinCuenta: [...sinCuenta] };
+    }catch(e){
+      logSecurityEvent('atajo_bandeja_error', errorTexto(e));
+      if(!o.silencioso) throw e;
+      return null;
+    }finally{
+      bandejaEnCurso = false;
+    }
+  }
+
+  // Al volver a Reckly (por ejemplo después de usar el atajo) se revisa la bandeja.
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState === 'visible') importarBandeja({silencioso:true});
+  });
+
+  // ---------- Pantalla de configuración del atajo ----------
+  async function copiarTexto(texto, mensaje){
+    try{ await navigator.clipboard.writeText(texto); showToast(mensaje); }
+    catch(e){ showToast('No se pudo copiar, intenta de nuevo'); }
+  }
+  function renderAtajoEstado(){
+    const est = document.getElementById('atajoEstado');
+    const conectado = atajoConfigurado();
+    est.className = 'atajo-estado' + (conectado ? ' on' : '');
+    est.textContent = conectado
+      ? '✅ Atajo configurado. Reckly revisa la bandeja cada vez que la abres.'
+      : (settings.sheetId ? 'Sigue los pasos para dejarlo listo (unos 5 minutos, una sola vez).' : 'Primero conecta Google Drive (botón "Conectar" en la pantalla principal): la bandeja vive en tu hoja de Reckly.');
+    document.getElementById('inAtajoUrl').value = settings.atajoUrl || '';
+    document.getElementById('atajoPasosAtajo').style.opacity = conectado ? '1' : '.55';
+    document.getElementById('btnAtajoDesactivar').style.display = (settings.atajoUrl || settings.atajoClave) ? 'flex' : 'none';
+    document.getElementById('atajoCuentasPreview').textContent = data.cuentas.length
+      ? data.cuentas.map(c=>c.nombre).join(' · ')
+      : '(todavía no tienes cuentas)';
+  }
+  function abrirAtajo(){
+    toggleOverlay('overlaySettings', false);
+    renderAtajoEstado();
+    toggleOverlay('overlayAtajo', true);
+  }
+  document.getElementById('openAtajo').onclick = abrirAtajo;
+  document.getElementById('closeAtajo').onclick = ()=>toggleOverlay('overlayAtajo', false);
+  document.getElementById('btnAtajoCopiarCodigo').onclick = ()=>{
+    if(!settings.sheetId){ showToast('Primero conecta Google Drive desde la pantalla principal'); return; }
+    copiarTexto(codigoBandeja(asegurarClaveAtajo()), 'Código copiado. Pégalo en Apps Script');
+  };
+  document.getElementById('btnAtajoAbrirHoja').onclick = ()=>{
+    if(!SHEET_ID_RE.test(settings.sheetId || '')){ showToast('Primero conecta Google Drive desde la pantalla principal'); return; }
+    window.open('https://docs.google.com/spreadsheets/d/'+encodeURIComponent(settings.sheetId)+'/edit', '_blank', 'noopener');
+  };
+  document.getElementById('btnAtajoGuardarUrl').onclick = async ()=>{
+    const url = document.getElementById('inAtajoUrl').value.trim();
+    if(!ATAJO_URL_RE.test(url)){
+      showToast('Pega la "URL de la aplicación web": empieza por https://script.google.com/macros/s/ y termina en /exec');
+      return;
+    }
+    if(!ATAJO_CLAVE_RE.test(settings.atajoClave || '')){
+      showToast('Primero copia el código del paso 1 y publícalo; la clave va dentro de ese código');
+      return;
+    }
+    const btn = document.getElementById('btnAtajoGuardarUrl');
+    btn.disabled = true; btn.textContent = 'Probando…';
+    try{
+      await llamarBandeja({accion:'leer'}, url);
+      settings.atajoUrl = url;
+      saveSettingsLS();
+      renderAtajoEstado();
+      logSecurityEvent('atajo_configurado', 'Bandeja del atajo verificada');
+      showToast('✅ Bandeja conectada. Sigue con el paso 4');
+      importarBandeja({forzar:true, silencioso:true});
+    }catch(e){
+      showError(errorTexto(e), 'La bandeja no respondió bien');
+    }finally{
+      btn.disabled = false; btn.textContent = 'Guardar y probar';
+    }
+  };
+  document.getElementById('btnAtajoAbrirAtajos').onclick = ()=>{
+    // Abre la app Atajos de Apple directamente en un atajo nuevo.
+    window.location.href = 'shortcuts://create-shortcut';
+  };
+  document.getElementById('btnAtajoCopiarUrl').onclick = ()=>{
+    if(!atajoConfigurado()){ showToast('Completa primero los pasos 1 a 3'); return; }
+    copiarTexto(settings.atajoUrl, 'URL copiada');
+  };
+  document.getElementById('btnAtajoCopiarClave').onclick = ()=>{
+    if(!atajoConfigurado()){ showToast('Completa primero los pasos 1 a 3'); return; }
+    copiarTexto(settings.atajoClave, 'Clave copiada');
+  };
+  document.getElementById('btnAtajoCopiarCuentas').onclick = ()=>{
+    if(!data.cuentas.length){ showToast('Todavía no tienes cuentas creadas'); return; }
+    copiarTexto(data.cuentas.map(c=>c.nombre).join('\n'), 'Cuentas copiadas (una por línea)');
+  };
+  document.getElementById('btnAtajoDesactivar').onclick = ()=>{
+    if(!confirm('¿Desactivar el atajo?\n\nReckly dejará de leer la bandeja y se generará una clave nueva: tendrías que volver a pegar el código en Apps Script y actualizar la clave en tu atajo.')) return;
+    settings.atajoUrl = '';
+    settings.atajoClave = '';
+    saveSettingsLS();
+    renderAtajoEstado();
+    logSecurityEvent('atajo_desactivado', 'Bandeja del atajo desactivada por el usuario');
+    showToast('Atajo desactivado');
+  };
 
   // ---------- Selector de emoji / color ----------
   function buildPickers(){
@@ -2434,5 +3157,7 @@
   // Sube lo que haya quedado pendiente de sesiones anteriores (si el token sigue vigente).
   programarSync();
   // Se deja pintar la pantalla antes de mostrar la confirmación del Atajo.
-  setTimeout(processQuickAdd, 60);
+  setTimeout(()=>cuandoDesbloqueada('quickadd', processQuickAdd), 60);
+  // Trae los movimientos que el atajo del iPhone dejó en la bandeja.
+  importarBandeja({forzar:true, silencioso:true});
 })();
