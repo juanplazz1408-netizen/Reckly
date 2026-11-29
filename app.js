@@ -18,6 +18,10 @@
   const STORE_KEY = 'finanzas-data';
   const SETTINGS_KEY = 'finanzas-settings';
   const TOKEN_KEY = 'finanzas-google-token';
+  // Filas pendientes de subir a Google Sheets. Se guardan en localStorage para que
+  // un fallo de red, un token vencido o cerrar la app no hagan perder movimientos:
+  // se reintentan en la siguiente sincronización.
+  const PENDING_KEY = 'finanzas-pending-sync';
   const HARDCODED_CLIENT_ID = '612254024162-kejmqp9ecnnehmgpm9liib71bf7g3u2l.apps.googleusercontent.com';
   const EMOJIS = ['💰','💳','🏦','💵','💶','💷','💴','🪙','📈','📉','💹','📊','🧾','🧮','💼','👛','📱','☕','🛒','🎯','🐷','✈️','🏠','🚗','🎓','🎁','⭐','🔒','📆','🍽️'];
   const COLORS = ['#2dd4a7','#38bdf8','#f59e0b','#a78bfa','#fb7185','#94a3b8','#34d399','#fbbf24','#60a5fa','#f472b6'];
@@ -64,6 +68,14 @@
   const fmt = n => '$ ' + Math.round(n).toLocaleString('es-CO');
   const todayLabel = () => new Date().toLocaleDateString('es-CO', {day:'2-digit', month:'short'});
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,7);
+  const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+  // Día calendario en hora LOCAL (AAAA-MM-DD). Usar toISOString() daría el día en UTC,
+  // y en Colombia (UTC-5) un movimiento de las 8 p. m. aparecería al día siguiente.
+  function dayKey(value){
+    const d = value instanceof Date ? value : new Date(value);
+    const pad = n => String(n).padStart(2,'0');
+    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+  }
 
   // ---------- Seguridad: escape de HTML y neutralización de fórmulas ----------
   function escapeHtml(str){
@@ -140,7 +152,11 @@
       const tarjeta = safeKey(p && p.tarjeta), cuenta = safeKey(p && p.cuenta), montoCuota = safePositiveAmount(p && p.montoCuota);
       const cuotasTotal = Math.round(Number(p && p.cuotasTotal));
       if(!tarjeta || !cuenta || !montoCuota || !Number.isFinite(cuotasTotal) || cuotasTotal < 1 || cuotasTotal > 120) return [];
-      return [{id:cleanText(p.id,40) || uid(), tarjeta, cuenta, cuotasTotal, cuotasPagadas:Math.min(cuotasTotal,Math.max(0,Math.round(safeAmount(p.cuotasPagadas)))), montoCuota, descripcion:cleanText(p.descripcion), interesEA:Math.min(200,Math.max(0,safeAmount(p.interesEA))), inicio:safeDate(p.inicio), proxima:safeDate(p.proxima), activo:!!p.activo}];
+      const interesEA = Math.min(200,Math.max(0,safeAmount(p.interesEA)));
+      // capitalCuota = parte de cada cuota que es capital (libera cupo). Planes creados
+      // antes de este campo lo reconstruyen a partir de la cuota y la tasa.
+      const capitalCuota = Math.min(montoCuota, safePositiveAmount(p.capitalCuota) || capitalDesdeCuota(montoCuota, cuotasTotal, interesEA));
+      return [{id:cleanText(p.id,40) || uid(), tarjeta, cuenta, cuotasTotal, cuotasPagadas:Math.min(cuotasTotal,Math.max(0,Math.round(safeAmount(p.cuotasPagadas)))), montoCuota, capitalCuota, descripcion:cleanText(p.descripcion), interesEA, inicio:safeDate(p.inicio), proxima:safeDate(p.proxima), activo:!!p.activo}];
     }) : [];
     return {cuentas,movimientos,tarjetas,movimientosTC,planesCuotas};
   }
@@ -160,15 +176,22 @@
   // "__proto__"/"constructor"/"prototype" ni claves desconocidas — evita
   // contaminación del prototipo si algún día esta clave se escribe desde
   // fuera del propio código (defensa en profundidad).
-  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion'];
+  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty'];
+  const SHEET_ID_RE = /^[A-Za-z0-9_-]{20,100}$/;
   function safeMergeSettings(target, parsed){
     if(!parsed || typeof parsed !== 'object') return target;
     SETTINGS_ALLOWED_KEYS.forEach(k=>{
       if(Object.prototype.hasOwnProperty.call(parsed, k)) target[k] = parsed[k];
     });
-    target.sheetId = /^[A-Za-z0-9_-]{20,100}$/.test(target.sheetId || '') ? target.sheetId : '';
+    target.sheetId = SHEET_ID_RE.test(target.sheetId || '') ? target.sheetId : '';
     target.ocultar = !!target.ocultar;
     target.tcActivado = target.tcActivado === undefined ? undefined : !!target.tcActivado;
+    // Instalaciones anteriores no tienen syncActivo: si ya tenían hoja, siguen conectadas.
+    target.syncActivo = target.syncActivo === undefined ? !!target.sheetId : !!target.syncActivo;
+    target.saldosHeaderDirty = !!target.saldosHeaderDirty;
+    target.gridMov = Number.isInteger(target.gridMov) ? target.gridMov : undefined;
+    target.gridSaldos = Number.isInteger(target.gridSaldos) ? target.gridSaldos : undefined;
+    target.estiloVersion = Number.isInteger(target.estiloVersion) ? target.estiloVersion : undefined;
     const columnMap = {};
     if(target.columnMap && typeof target.columnMap === 'object' && !Array.isArray(target.columnMap)){
       Object.keys(target.columnMap).slice(0,MAX_RECORDS).forEach(name=>{
@@ -189,15 +212,8 @@
       settings.tcActivado = data.tarjetas.length > 0;
       saveSettingsLS();
     }
-    let migrado = false;
-    data.tarjetas.forEach(t=>{
-      if(t.cupoInicial===undefined){
-        t.cupoInicial = (t.cupoActual!==undefined ? t.cupoActual : 0);
-        delete t.cupoActual;
-        migrado = true;
-      }
-    });
-    if(migrado) save();
+    // (La migración de cupoActual -> cupoInicial ya la hace sanitizeData.)
+    pendingRows = loadPendingRows();
   }
   function save(){ localStorage.setItem(STORE_KEY, JSON.stringify(data)); }
   function saveSettingsLS(){ localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); }
@@ -250,6 +266,15 @@
     const i = Math.pow(1 + eaPercent/100, 1/12) - 1;
     return (monto * i) / (1 - Math.pow(1+i, -cuotas));
   }
+  // Inverso de calcularCuotaFija: a partir de la cuota, cuánto capital paga cada una
+  // en promedio (capital total / número de cuotas). Solo el capital libera cupo en la
+  // tarjeta; el interés es un costo y no debe aumentar el cupo disponible.
+  function capitalDesdeCuota(montoCuota, cuotas, eaPercent){
+    if(!eaPercent || eaPercent<=0 || !cuotas) return montoCuota;
+    const i = Math.pow(1 + eaPercent/100, 1/12) - 1;
+    const capitalTotal = montoCuota * (1 - Math.pow(1+i, -cuotas)) / i;
+    return capitalTotal / cuotas;
+  }
 
   // ---------- Gráficas ----------
   let chartDonut = null, chartLine = null;
@@ -259,12 +284,12 @@
 
   function computeBalanceSeries(rangeDays){
     const dateSet = new Set();
-    data.movimientos.forEach(m=> dateSet.add(m.fecha.slice(0,10)));
-    const hoy = new Date().toISOString().slice(0,10);
+    data.movimientos.forEach(m=> dateSet.add(dayKey(m.fecha)));
+    const hoy = dayKey(new Date());
     dateSet.add(hoy);
     let dateList = Array.from(dateSet).sort();
     if(rangeDays){
-      const cutoff = new Date(Date.now() - rangeDays*86400000).toISOString().slice(0,10);
+      const cutoff = dayKey(new Date(Date.now() - rangeDays*86400000));
       dateList = dateList.filter(d=>d>=cutoff);
       if(!dateList.length) dateList = [hoy];
     }
@@ -274,7 +299,7 @@
         let s = c.saldoBase;
         data.movimientos.forEach(m=>{
           if(m.cuenta!==c.nombre) return;
-          if(m.fecha.slice(0,10) <= d) s += (m.tipo==='Ingreso' ? m.monto : -m.monto);
+          if(dayKey(m.fecha) <= d) s += (m.tipo==='Ingreso' ? m.monto : -m.monto);
         });
         return Math.round(s);
       });
@@ -400,12 +425,12 @@
 
   function computeCupoUtilizadoSeries(nombreTarjeta, rangeDays){
     const dateSet = new Set();
-    data.movimientosTC.forEach(m=>{ if(m.tarjeta===nombreTarjeta) dateSet.add(m.fecha.slice(0,10)); });
-    const hoy = new Date().toISOString().slice(0,10);
+    data.movimientosTC.forEach(m=>{ if(m.tarjeta===nombreTarjeta) dateSet.add(dayKey(m.fecha)); });
+    const hoy = dayKey(new Date());
     dateSet.add(hoy);
     let dateList = Array.from(dateSet).sort();
     if(rangeDays){
-      const cutoff = new Date(Date.now() - rangeDays*86400000).toISOString().slice(0,10);
+      const cutoff = dayKey(new Date(Date.now() - rangeDays*86400000));
       dateList = dateList.filter(d=>d>=cutoff);
       if(!dateList.length) dateList = [hoy];
     }
@@ -413,7 +438,7 @@
       let s = 0;
       data.movimientosTC.forEach(m=>{
         if(m.tarjeta!==nombreTarjeta) return;
-        if(m.fecha.slice(0,10) <= d) s += (m.tipo==='Compra' ? m.monto : -m.monto);
+        if(dayKey(m.fecha) <= d) s += (m.tipo==='Compra' ? m.monto : -m.monto);
       });
       return Math.round(Math.max(0, s));
     });
@@ -543,7 +568,7 @@
         const dailyRate = Math.pow(1 + c.rendimiento.ea/100, 1/365) - 1;
         for(let i=0;i<days;i++){
           const actual = saldoCuenta(c.nombre);
-          c.saldoBase += actual*dailyRate;
+          if(actual > 0) c.saldoBase += actual*dailyRate; // nunca "rinde" un saldo negativo
         }
         c.lastAccrual = new Date(last + days*86400000).toISOString();
         changed = true;
@@ -606,7 +631,8 @@
     if(changed){
       nuevos.forEach(m=> data.movimientos.push(m));
       save();
-      nuevos.forEach(m=> queueSync(()=> syncMovimientoBackground(m)));
+      nuevos.forEach(m=> encolarMovimientoSheet(m));
+      programarSync();
     } else if(huboOmitidos){
       save();
     }
@@ -618,12 +644,17 @@
     const now = Date.now();
     let changed = false;
     let huboOmitidos = false;
+    let huboHuerfanos = false;
     const saldoProyectado = {};
     const nuevasTC = [];
     const nuevasCuenta = [];
     data.planesCuotas.forEach(plan=>{
       if(!plan.activo) return;
-      if(!data.cuentas.some(c=>c.nombre===plan.cuenta)) return; // cuenta origen ya no existe
+      if(!data.cuentas.some(c=>c.nombre===plan.cuenta) || !data.tarjetas.some(t=>t.nombre===plan.tarjeta)){
+        // La cuenta que paga o la tarjeta ya no existen (p. ej. copia restaurada incompleta).
+        if(new Date(plan.proxima).getTime() <= now) huboHuerfanos = true;
+        return;
+      }
       if(saldoProyectado[plan.cuenta] === undefined) saldoProyectado[plan.cuenta] = saldoCuenta(plan.cuenta);
       let proxima = new Date(plan.proxima).getTime();
       let guard = 0;
@@ -637,9 +668,13 @@
         const fechaISO = new Date(proxima).toISOString();
         const fechaLabel = new Date(proxima).toLocaleDateString('es-CO', {day:'2-digit', month:'short'});
         const descBase = plan.descripcion ? plan.descripcion+' · ' : '';
+        // A la tarjeta solo vuelve el capital (libera cupo); el interés sale de la
+        // cuenta pero no aumenta el cupo por encima del cupo original.
+        const capital = Math.min(plan.montoCuota, plan.capitalCuota || plan.montoCuota);
+        const interes = plan.montoCuota - capital;
         nuevasTC.push({
-          id: uid(), tipo:'Pago', tarjeta: plan.tarjeta, monto: plan.montoCuota,
-          descripcion: descBase+'cuota '+numCuota+'/'+plan.cuotasTotal, cuentaRelacionada: plan.cuenta,
+          id: uid(), tipo:'Pago', tarjeta: plan.tarjeta, monto: capital,
+          descripcion: descBase+'cuota '+numCuota+'/'+plan.cuotasTotal+(interes>0.5 ? ' (interés '+fmt(interes)+' aparte)' : ''), cuentaRelacionada: plan.cuenta,
           groupId: linkId, fecha: fechaISO, fechaLabel
         });
         nuevasCuenta.push({
@@ -657,16 +692,18 @@
       plan.proxima = new Date(proxima).toISOString();
     });
     if(huboOmitidos) showToast('Una cuota de tarjeta no se pagó por falta de saldo, queda pendiente');
+    else if(huboHuerfanos) showToast('Hay cuotas programadas cuya cuenta o tarjeta ya no existe; no se pagaron');
     if(changed){
       nuevasTC.forEach(m=> data.movimientosTC.push(m));
       nuevasCuenta.forEach(m=> data.movimientos.push(m));
       save();
-      nuevasCuenta.forEach(m=> queueSync(()=> syncMovimientoBackground(m)));
-      nuevasTC.forEach(m=> queueSync(()=> syncMovimientoBackground({
+      nuevasCuenta.forEach(m=> encolarMovimientoSheet(m));
+      nuevasTC.forEach(m=> encolarMovimientoSheet({
         tipo: m.tipo, cuenta: 'TC: '+m.tarjeta, monto: m.monto,
         descripcion: m.descripcion + ' · Cuenta origen: ' + m.cuentaRelacionada,
         fecha: m.fecha
-      })));
+      }));
+      programarSync();
     }
     return changed;
   }
@@ -683,7 +720,7 @@
     grid.innerHTML = '';
     data.tarjetas.forEach(t=>{
       const oculto = settings.ocultar || t.oculto;
-      const color = t.color || '';
+      const color = safeColor(t.color);
       const cupo = cupoDisponible(t.nombre);
       const el = document.createElement('div');
       el.className = 'cuenta-card' + (t.incluirTotal ? '' : ' excluded');
@@ -693,8 +730,8 @@
       }
       el.innerHTML = `
         <div class="crow">
-          <div class="cuenta-badge" style="background:${color?color+'30':'var(--paper)'};">${t.emoji || '💳'}</div>
-          <button class="cuenta-eye" data-id="${t.id}">${oculto?'🙈':'👁️'}</button>
+          <div class="cuenta-badge" style="background:${color?color+'30':'var(--paper)'};">${safeEmoji(t.emoji) || '💳'}</div>
+          <button class="cuenta-eye" data-id="${escapeHtml(t.id)}">${oculto?'🙈':'👁️'}</button>
         </div>
         <div class="nombre">${escapeHtml(t.nombre)}</div>
         <div class="saldo num" style="color:${cupo<0?'var(--down)':'var(--ink)'}">${oculto?'••••':fmt(cupo)}</div>
@@ -732,7 +769,7 @@
             <div class="mov-icon ${cls}">${m.tipo==='Pago'?'↑':'↓'}</div>
             <div class="mov-mid">
               <div class="mov-desc">${escapeHtml(m.descripcion) || m.tipo}</div>
-              <div class="mov-meta">${escapeHtml(m.tarjeta)} · ${m.fechaLabel}</div>
+              <div class="mov-meta">${escapeHtml(m.tarjeta)} · ${escapeHtml(m.fechaLabel)}</div>
             </div>
             <div class="mov-amt ${cls} num">${settings.ocultar?'••••':(sign+' '+Math.round(m.monto).toLocaleString('es-CO'))}</div>
           </div>`;
@@ -753,7 +790,7 @@
     data.cuentas.forEach(c=>{
       const s = saldoCuenta(c.nombre);
       const oculto = settings.ocultar || c.oculto;
-      const color = c.color || '';
+      const color = safeColor(c.color);
       const el = document.createElement('div');
       el.className = 'cuenta-card' + (c.incluirTotal ? '' : ' excluded');
       if(color){
@@ -762,12 +799,12 @@
       }
       el.innerHTML = `
         <div class="crow">
-          <div class="cuenta-badge" style="background:${color?color+'30':'var(--paper)'};">${c.emoji || '💼'}</div>
-          <button class="cuenta-eye" data-id="${c.id}">${oculto?'🙈':'👁️'}</button>
+          <div class="cuenta-badge" style="background:${color?color+'30':'var(--paper)'};">${safeEmoji(c.emoji) || '💼'}</div>
+          <button class="cuenta-eye" data-id="${escapeHtml(c.id)}">${oculto?'🙈':'👁️'}</button>
         </div>
         <div class="nombre">${escapeHtml(c.nombre)}</div>
         <div class="saldo num" style="color:${s<0?'var(--down)':'var(--ink)'}">${oculto?'••••':fmt(s)}</div>
-        ${c.rendimiento?'<span class="badge">'+c.rendimiento.ea+'% EA</span>':''}
+        ${c.rendimiento?'<span class="badge">'+escapeHtml(Number(c.rendimiento.ea))+'% EA</span>':''}
       `;
       el.onclick = ()=>openEditCuenta(c.id);
       el.querySelector('.cuenta-eye').onclick = (ev)=>{
@@ -799,7 +836,7 @@
           <div class="mov-icon ${cls}">${m.tipo==='Ingreso'?'↑':'↓'}</div>
           <div class="mov-mid">
             <div class="mov-desc">${escapeHtml(m.descripcion) || m.tipo}</div>
-            <div class="mov-meta">${escapeHtml(m.cuenta)} · ${m.fechaLabel}${m.categoria?' · '+escapeHtml(m.categoria):''}</div>
+            <div class="mov-meta">${escapeHtml(m.cuenta)} · ${escapeHtml(m.fechaLabel)}${m.categoria?' · '+escapeHtml(m.categoria):''}</div>
           </div>
           <div class="mov-amt ${cls} num">${settings.ocultar?'••••':(sign+' '+Math.round(m.monto).toLocaleString('es-CO'))}</div>
         </div>`;
@@ -813,35 +850,49 @@
     chartsTCStale = true;
     if(currentPageIndex === 3) renderGraficasTC();
 
-    document.getElementById('banner').style.display = settings.sheetId ? 'none' : 'flex';
+    renderSyncStatus();
+  }
+
+  function renderSyncStatus(){
+    const conectado = syncHabilitado();
+    document.getElementById('banner').style.display = conectado ? 'none' : 'flex';
     document.getElementById('btnSheetLink').style.display = settings.sheetId ? 'flex' : 'none';
     const statusLine = document.getElementById('statusLine');
     const dot = document.getElementById('statusDot');
     const text = document.getElementById('statusText');
-    if(settings.sheetId){
-      statusLine.style.display = 'flex';
-      if(lastError){
-        statusLine.classList.add('err');
-        dot.classList.remove('on');
-        text.textContent = 'No se pudo sincronizar el último cambio · toca para ver por qué';
-        statusLine.onclick = ()=>showError(lastError, 'No se pudo sincronizar');
-      } else {
-        statusLine.classList.remove('err');
-        dot.classList.add('on');
-        text.textContent = 'Sincronizado con Google Sheets';
-        statusLine.onclick = null;
-      }
-    } else {
+    if(!conectado){
       statusLine.style.display = 'none';
+      return;
+    }
+    statusLine.style.display = 'flex';
+    const pendientes = pendingRows.length;
+    if(lastError){
+      statusLine.classList.add('err');
+      dot.classList.remove('on');
+      text.textContent = (pendientes ? pendientes+' movimiento(s) sin subir' : 'No se pudo sincronizar') + ' · toca para reintentar';
+      statusLine.onclick = ()=>reintentarSyncInteractivo();
+    } else if(syncEnCurso || pendientes){
+      statusLine.classList.remove('err');
+      dot.classList.remove('on');
+      text.textContent = 'Sincronizando con Google Sheets…';
+      statusLine.onclick = null;
+    } else {
+      statusLine.classList.remove('err');
+      dot.classList.add('on');
+      text.textContent = 'Sincronizado con Google Sheets';
+      statusLine.onclick = null;
     }
   }
 
   function toggleOverlay(id, show){ document.getElementById(id).classList.toggle('show', show); }
+  let toastTimer = null;
   function showToast(msg){
     const t = document.getElementById('toast');
     t.textContent = msg; t.classList.add('show');
     const dur = msg.length > 40 ? 5000 : 2200;
-    setTimeout(()=>t.classList.remove('show'), dur);
+    // Cancela el temporizador anterior: si no, un toast viejo escondía antes de tiempo al nuevo.
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(()=>t.classList.remove('show'), dur);
   }
 
   // ---------- Errores claros ----------
@@ -851,6 +902,8 @@
     if(s.includes('no-client-id')) return 'Falta pegar tu Client ID de Google en Ajustes ⚙️ antes de conectar.';
     if(s.includes('access_denied') || s.includes('403') || s.includes('has not completed') || s.includes('verification')) return 'Tu cuenta de Google no está autorizada todavía para usar esta app. Ve a Google Cloud Console > APIs & Services > OAuth consent screen > sección "Test users", y agrega ahí tu correo de Gmail exacto.';
     if(s.includes('has not been used') || (s.includes('disabled') && s.includes('api'))) return 'La Google Sheets API no está habilitada (o Google todavía no terminó de activarla, puede tardar 2-3 minutos). Ve a APIs & Services > Library > busca "Google Sheets API" > Enable, espera un momento y vuelve a intentar.';
+    if(s.includes('token-expired') || s.includes('sesión de google venció')) return 'Tu sesión con Google venció (dura aproximadamente 1 hora). Tus movimientos están guardados en el teléfono: toca la línea de estado o "Conectar" para volver a iniciar sesión y se subirán los pendientes.';
+    if(s.includes('timeout')) return 'Google tardó demasiado en responder al inicio de sesión. Intenta de nuevo; tus movimientos pendientes no se pierden.';
     if(s.includes('popup') || s.includes('closed') || s.includes('cancel')) return 'Parece que cerraste la ventana de inicio de sesión de Google antes de terminar. Toca Conectar de nuevo y completa todo el proceso hasta el final (incluyendo el botón Continuar/Permitir).';
     if(s.includes('redirect_uri') || s.includes('origin') || s.includes('idpiframe') || s.includes('unregistered')) return 'El origen de esta página no está autorizado en tu Client ID de Google. Revisa en Google Cloud > Credentials que "Orígenes autorizados de JavaScript" tenga exactamente tu dominio de github.io, sin barra ni ruta al final.';
     if(s.includes('invalid_client') || s.includes('client')) return 'El Client ID pegado en Ajustes no parece válido. Revisa que lo copiaste completo, sin espacios, terminando en .apps.googleusercontent.com.';
@@ -858,7 +911,6 @@
     return 'Google devolvió un error que no reconozco automáticamente. Copia el detalle técnico de abajo y compártemelo para revisarlo juntos.';
   }
   function showError(raw, title){
-    lastError = raw;
     document.getElementById('errorTitle').textContent = title || 'No se pudo conectar';
     document.getElementById('errorFriendly').textContent = friendlyError(raw);
     document.getElementById('errorTech').textContent = (raw && raw.toString) ? raw.toString() : JSON.stringify(raw);
@@ -894,11 +946,11 @@
       const row = document.createElement('div');
       row.className = 'swrow';
       row.innerHTML = `<span class="swlabel">${c.emoji?c.emoji+' ':''}${escapeHtml(c.nombre)}</span>
-        <div class="swtoggle ${c.incluirTotal?'on':''}" data-id="${c.id}"><div class="knob"></div></div>`;
+        <div class="swtoggle ${c.incluirTotal?'on':''}" data-id="${escapeHtml(c.id)}"><div class="knob"></div></div>`;
       row.querySelector('.swtoggle').onclick = ()=>{
         c.incluirTotal = !c.incluirTotal;
         save(); render(); renderTotalConfigList();
-        syncSaldosBackground();
+        marcarSaldosSheet();
       };
       box.appendChild(row);
     });
@@ -921,7 +973,7 @@
       const row = document.createElement('div');
       row.className = 'swrow';
       row.innerHTML = `<span class="swlabel">${t.emoji?t.emoji+' ':''}${escapeHtml(t.nombre)}</span>
-        <div class="swtoggle ${t.incluirTotal?'on':''}" data-id="${t.id}"><div class="knob"></div></div>`;
+        <div class="swtoggle ${t.incluirTotal?'on':''}" data-id="${escapeHtml(t.id)}"><div class="knob"></div></div>`;
       row.querySelector('.swtoggle').onclick = ()=>{
         t.incluirTotal = !t.incluirTotal;
         save(); render(); renderTotalTCConfigList();
@@ -1040,65 +1092,37 @@
         showToast('La copia está incompleta o dañada');
         return;
       }
-      // Validación por elemento: nunca se confía en que un array bien formado
-      // por fuera tenga objetos válidos por dentro. Se filtran entradas
-      // corruptas y se fuerza el tipo esperado en cada campo.
-      const num = (v,def)=>{ const n = Number(v); return isFinite(n) ? n : def; };
-      const str = (v,max)=> typeof v === 'string' ? v.slice(0,max||200) : '';
-      const sanitizarCuentas = arr => (Array.isArray(arr)?arr:[]).filter(c=>c && typeof c==='object' && typeof c.nombre==='string' && c.nombre.trim()).map(c=>({
-        id: str(c.id,40) || uid(), nombre: str(c.nombre,60), saldoBase: num(c.saldoBase,0),
-        incluirTotal: !!c.incluirTotal, emoji: str(c.emoji,8), color: str(c.color,20), oculto: !!c.oculto,
-        rendimiento: (c.rendimiento && isFinite(Number(c.rendimiento.ea))) ? {ea: num(c.rendimiento.ea,0)} : null,
-        automaticos: Array.isArray(c.automaticos) ? c.automaticos : [],
-        lastAccrual: str(c.lastAccrual,40) || new Date().toISOString()
-      }));
-      const sanitizarMovs = (arr, campoCuenta) => (Array.isArray(arr)?arr:[]).filter(m=>m && typeof m==='object' && typeof m[campoCuenta]==='string').map(m=>({
-        id: str(m.id,40) || uid(), tipo: (m.tipo==='Ingreso'||m.tipo==='Egreso'||m.tipo==='Compra'||m.tipo==='Pago') ? m.tipo : 'Egreso',
-        [campoCuenta]: str(m[campoCuenta],60), monto: Math.abs(num(m.monto,0)),
-        descripcion: str(m.descripcion,200), categoria: str(m.categoria,60),
-        fecha: str(m.fecha,40) || new Date().toISOString(), fechaLabel: str(m.fechaLabel,20) || '',
-        cuentaRelacionada: m.cuentaRelacionada ? str(m.cuentaRelacionada,60) : null,
-        groupId: m.groupId ? str(m.groupId,40) : null
-      }));
-      const sanitizarTarjetas = arr => (Array.isArray(arr)?arr:[]).filter(t=>t && typeof t==='object' && typeof t.nombre==='string' && t.nombre.trim()).map(t=>({
-        id: str(t.id,40) || uid(), nombre: str(t.nombre,60), cupoInicial: num(t.cupoInicial,0),
-        incluirTotal: !!t.incluirTotal, emoji: str(t.emoji,8), color: str(t.color,20), oculto: !!t.oculto
-      }));
-      const sanitizarPlanes = arr => (Array.isArray(arr)?arr:[]).filter(p=>p && typeof p==='object' && typeof p.tarjeta==='string' && typeof p.cuenta==='string').map(p=>({
-        id: str(p.id,40) || uid(), tarjeta: str(p.tarjeta,60), cuenta: str(p.cuenta,60),
-        cuotasTotal: Math.min(120, Math.max(1, Math.round(num(p.cuotasTotal,1)))),
-        cuotasPagadas: Math.max(0, Math.round(num(p.cuotasPagadas,0))),
-        montoCuota: Math.abs(num(p.montoCuota,0)), descripcion: str(p.descripcion,200),
-        interesEA: Math.min(200, Math.max(0, num(p.interesEA,0))),
-        inicio: str(p.inicio,40) || new Date().toISOString(), proxima: str(p.proxima,40) || new Date().toISOString(),
-        activo: !!p.activo
-      }));
-
-      const resumen = `${d.cuentas.length} cuenta(s), ${d.movimientos.length} movimiento(s)`
-        + (Array.isArray(d.tarjetas) && d.tarjetas.length ? `, ${d.tarjetas.length} tarjeta(s)` : '');
+      // Validación por elemento: se usa EXACTAMENTE la misma función que valida los
+      // datos guardados en el dispositivo (sanitizeData), con listas blancas de tipos,
+      // emojis, colores y frecuencias, límites numéricos y longitudes máximas. Así una
+      // copia manipulada no puede introducir nada que la app no aceptaría por sí misma.
+      const limpio = sanitizeData(d);
+      const descartados = (d.cuentas.length - limpio.cuentas.length) + (d.movimientos.length - limpio.movimientos.length);
+      const resumen = `${limpio.cuentas.length} cuenta(s), ${limpio.movimientos.length} movimiento(s)`
+        + (limpio.tarjetas.length ? `, ${limpio.tarjetas.length} tarjeta(s)` : '')
+        + (descartados > 0 ? `\n(${descartados} registro(s) dañados se descartarán)` : '');
       if(!confirm(`Vas a restaurar: ${resumen}.\n\nEsto REEMPLAZA todos los datos actuales de este dispositivo. ¿Continuar?`)) return;
 
-      data = {
-        cuentas: sanitizarCuentas(d.cuentas),
-        movimientos: sanitizarMovs(d.movimientos, 'cuenta'),
-        tarjetas: sanitizarTarjetas(d.tarjetas),
-        movimientosTC: sanitizarMovs(d.movimientosTC, 'tarjeta'),
-        planesCuotas: sanitizarPlanes(d.planesCuotas)
-      };
-      const p = parsed.preferencias || {};
-      settings.ocultar = !!p.ocultar;
-      settings.tcActivado = !!p.tcActivado;
-      if(typeof p.sheetId === 'string') settings.sheetId = p.sheetId;
-      if(p.columnMap && typeof p.columnMap === 'object' && !Array.isArray(p.columnMap)){
-        const cm = {};
-        Object.keys(p.columnMap).forEach(k=>{ if(k!=='__proto__' && k!=='constructor' && typeof p.columnMap[k]==='number') cm[k]=p.columnMap[k]; });
-        settings.columnMap = cm;
+      data = limpio;
+      const p = (parsed.preferencias && typeof parsed.preferencias === 'object') ? parsed.preferencias : {};
+      const prefs = { ocultar: !!p.ocultar, tcActivado: !!p.tcActivado || limpio.tarjetas.length > 0 };
+      // Solo se acepta un sheetId con formato válido; si la copia no trae uno, se
+      // conserva la hoja con la que este dispositivo ya estaba conectado.
+      if(typeof p.sheetId === 'string' && SHEET_ID_RE.test(p.sheetId) && p.sheetId !== settings.sheetId){
+        prefs.sheetId = p.sheetId;
+        prefs.columnMap = (p.columnMap && typeof p.columnMap === 'object') ? p.columnMap : {};
+        prefs.gridMov = undefined; prefs.gridSaldos = undefined; prefs.estiloVersion = undefined;
+      } else if(p.sheetId === settings.sheetId && p.columnMap && typeof p.columnMap === 'object'){
+        prefs.columnMap = p.columnMap;
       }
+      settings = safeMergeSettings(settings, prefs);
+      // Movimientos pendientes de subir del estado anterior ya no corresponden a estos datos.
+      pendingRows = []; savePendingRows();
       save();
       saveSettingsLS();
       updatePagerVisibility();
       render();
-      logSecurityEvent('backup_imported', resumen);
+      logSecurityEvent('backup_imported', resumen.replace(/\n/g,' '));
       showToast('Copia restaurada correctamente');
       toggleOverlay('overlaySettings', false);
     };
@@ -1106,28 +1130,39 @@
   });
 
   document.getElementById('btnDisconnectGoogle').onclick = ()=>{
-    if(!localStorage.getItem(TOKEN_KEY)){
+    if(!localStorage.getItem(TOKEN_KEY) && !syncHabilitado()){
       showToast('No hay ninguna sesión activa con Google en este dispositivo');
       return;
     }
-    const cached = JSON.parse(localStorage.getItem(TOKEN_KEY) || 'null');
+    const cached = readCachedToken();
+    let hecho = false;
     const finalizar = ()=>{
+      if(hecho) return;
+      hecho = true;
       localStorage.removeItem(TOKEN_KEY);
       tokenClient = null;
+      // Se pausa la sincronización (si no, la siguiente operación volvería a pedir
+      // iniciar sesión). Se conserva el sheetId para reutilizar la misma hoja al reconectar.
+      settings.syncActivo = false;
+      lastError = null;
+      saveSettingsLS();
       render();
       toggleOverlay('overlaySettings', false);
       logSecurityEvent('logout', 'Acceso a Google Drive revocado por el usuario');
       showToast('Acceso revocado. Tu hoja de Sheets y tus datos locales siguen intactos.');
     };
     if(cached && cached.access_token && typeof google !== 'undefined' && google.accounts && google.accounts.oauth2){
-      try{ google.accounts.oauth2.revoke(cached.access_token, finalizar); }
+      try{
+        google.accounts.oauth2.revoke(cached.access_token, finalizar);
+        setTimeout(finalizar, 5000); // por si Google nunca llama de vuelta (sin red)
+      }
       catch(e){ finalizar(); }
     } else {
       finalizar();
     }
   };
   document.getElementById('btnSheetLink').onclick = ()=>{
-    if(settings.sheetId) window.open('https://docs.google.com/spreadsheets/d/'+settings.sheetId+'/edit', '_blank');
+    if(SHEET_ID_RE.test(settings.sheetId || '')) window.open('https://docs.google.com/spreadsheets/d/'+encodeURIComponent(settings.sheetId)+'/edit', '_blank', 'noopener');
   };
 
   // ---------- Refrescar / TC toggle en el header ----------
@@ -1138,6 +1173,7 @@
     render();
     renderGraficas();
     if(settings.tcActivado) renderGraficasTC();
+    programarSync();
     showToast((a||b) ? 'Se registraron movimientos programados ✅' : 'Ya está todo al día ✅');
   };
   document.getElementById('btnTC').onclick = ()=>{
@@ -1267,7 +1303,7 @@
           <div class="auto-title">${r.tipo==='Ingreso'?'↑':'↓'} ${fmt(r.monto)} ${r.descripcion?'· '+escapeHtml(r.descripcion):''}</div>
           <div class="auto-meta">${FREQ_LABELS[r.frecuencia]}${r.categoria?' · '+escapeHtml(r.categoria):''} · próxima: ${proxima.toLocaleDateString('es-CO')} ${proxima.toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit'})}</div>
         </div>
-        <button class="auto-del" data-id="${r.id}">✕</button>`;
+        <button class="auto-del" data-id="${escapeHtml(r.id)}">✕</button>`;
       row.querySelector('.auto-del').onclick = ()=>{
         pendingAutomaticos = pendingAutomaticos.filter(x=>x.id!==r.id);
         renderAutomaticosList();
@@ -1352,6 +1388,9 @@
   document.getElementById('saveCuenta').onclick = ()=>{
     const nombre = document.getElementById('inCuentaNombre').value.trim();
     if(!nombre){ showToast('Escribe un nombre de cuenta'); return; }
+    // Mismo criterio que al cargar los datos: un nombre que safeKey rechaza
+    // ("constructor", "__proto__"...) haría desaparecer la cuenta al reabrir la app.
+    if(safeKey(nombre) !== nombre){ showToast('Ese nombre de cuenta no está permitido, usa otro'); return; }
     const incluirTotal = isOn('swIncluir');
     const tieneRend = isOn('swRendimiento');
     let ea = parseFloat(document.getElementById('inEA').value || '0');
@@ -1364,16 +1403,38 @@
       ea = 0;
     }
 
+    // Si el interruptor de programación está apagado, no se guardan programaciones
+    // (antes seguían ejecutándose aunque el usuario lo hubiera desactivado).
+    const automaticos = isOn('swProgramar') ? pendingAutomaticos : [];
+
     if(editingCuentaId){
       const c = data.cuentas.find(c=>c.id===editingCuentaId);
+      if(!c) return;
       if(data.cuentas.some(o=>o.id!==editingCuentaId && o.nombre.toLowerCase()===nombre.toLowerCase())){ showToast('Ya existe otra cuenta con ese nombre'); return; }
+      // Liquida el rendimiento pendiente con la tasa anterior antes de cambiarla.
+      accrueInterest();
       const oldNombre = c.nombre;
+      const teniaRend = !!c.rendimiento;
       c.nombre = nombre;
       c.incluirTotal = incluirTotal;
       c.emoji = selectedEmoji; c.color = selectedColor;
       c.rendimiento = tieneRend ? {ea: ea} : null;
-      c.automaticos = pendingAutomaticos;
-      if(oldNombre !== nombre){ data.movimientos.forEach(m=>{ if(m.cuenta===oldNombre) m.cuenta = nombre; }); }
+      // Al activar el rendimiento, empieza a contar desde hoy (no desde la creación de la cuenta).
+      if(tieneRend && !teniaRend) c.lastAccrual = new Date().toISOString();
+      c.automaticos = automaticos;
+      if(oldNombre !== nombre){
+        // El nombre es la "llave" de la cuenta en todos los datos: se actualiza en todos lados.
+        data.movimientos.forEach(m=>{ if(m.cuenta===oldNombre) m.cuenta = nombre; });
+        data.planesCuotas.forEach(p=>{ if(p.cuenta===oldNombre) p.cuenta = nombre; });
+        data.movimientosTC.forEach(m=>{ if(m.cuentaRelacionada===oldNombre) m.cuentaRelacionada = nombre; });
+        // La columna de esta cuenta en la hoja Saldos se conserva y solo cambia su encabezado.
+        if(hasOwn(settings.columnMap, oldNombre) && !hasOwn(settings.columnMap, nombre)){
+          settings.columnMap[nombre] = settings.columnMap[oldNombre];
+          delete settings.columnMap[oldNombre];
+          settings.saldosHeaderDirty = true;
+          saveSettingsLS();
+        }
+      }
     } else {
       if(data.cuentas.some(c=>c.nombre.toLowerCase()===nombre.toLowerCase())){ showToast('Esa cuenta ya existe'); return; }
       const saldo = currencyValue(document.getElementById('inCuentaSaldo'));
@@ -1381,14 +1442,14 @@
         id: uid(), nombre, saldoBase: saldo, incluirTotal,
         emoji: selectedEmoji, color: selectedColor, oculto: false,
         rendimiento: tieneRend ? {ea: ea} : null,
-        automaticos: pendingAutomaticos,
+        automaticos,
         lastAccrual: new Date().toISOString()
       });
     }
     save();
     toggleOverlay('overlayCuenta', false);
     render();
-    syncSaldosBackground();
+    marcarSaldosSheet();
     showToast('Cuenta guardada');
   };
 
@@ -1396,12 +1457,20 @@
     if(!editingCuentaId) return;
     const c = data.cuentas.find(c=>c.id===editingCuentaId);
     if(!c) return;
-    data.cuentas = data.cuentas.filter(c=>c.id!==editingCuentaId);
+    const nMov = data.movimientos.filter(m=>m.cuenta===c.nombre).length;
+    const nPlanes = data.planesCuotas.filter(p=>p.cuenta===c.nombre && p.activo).length;
+    const aviso = `¿Eliminar la cuenta "${c.nombre}"?\n\nSe borrarán también sus ${nMov} movimiento(s)`
+      + (nPlanes ? ` y se cancelarán ${nPlanes} pago(s) de cuotas de tarjeta que se cobraban de esta cuenta` : '')
+      + '.\n\nEsta acción no se puede deshacer (salvo restaurando una copia de seguridad).';
+    if(!confirm(aviso)) return;
+    data.cuentas = data.cuentas.filter(x=>x.id!==editingCuentaId);
     data.movimientos = data.movimientos.filter(m=>m.cuenta!==c.nombre);
+    // Los planes de cuotas que pagaba esta cuenta ya no tienen de dónde cobrar.
+    data.planesCuotas = data.planesCuotas.filter(p=>p.cuenta!==c.nombre);
     save();
     toggleOverlay('overlayCuenta', false);
     render();
-    syncSaldosBackground();
+    marcarSaldosSheet();
     showToast('Cuenta eliminada');
   };
 
@@ -1437,10 +1506,12 @@
   document.getElementById('saveTarjeta').onclick = ()=>{
     const nombre = document.getElementById('inTarjetaNombre').value.trim();
     if(!nombre){ showToast('Escribe un nombre de tarjeta'); return; }
+    if(safeKey(nombre) !== nombre){ showToast('Ese nombre de tarjeta no está permitido, usa otro'); return; }
     const incluirTotal = isOn('swIncluirTC');
 
     if(editingTarjetaId){
       const t = data.tarjetas.find(t=>t.id===editingTarjetaId);
+      if(!t) return;
       if(data.tarjetas.some(o=>o.id!==editingTarjetaId && o.nombre.toLowerCase()===nombre.toLowerCase())){ showToast('Ya existe otra tarjeta con ese nombre'); return; }
       const oldNombre = t.nombre;
       t.nombre = nombre;
@@ -1449,6 +1520,7 @@
       if(oldNombre !== nombre){
         data.movimientosTC.forEach(m=>{ if(m.tarjeta===oldNombre) m.tarjeta = nombre; });
         data.planesCuotas.forEach(p=>{ if(p.tarjeta===oldNombre) p.tarjeta = nombre; });
+        if(tcGraficaSeleccionada === oldNombre) tcGraficaSeleccionada = nombre;
       }
     } else {
       if(data.tarjetas.some(t=>t.nombre.toLowerCase()===nombre.toLowerCase())){ showToast('Esa tarjeta ya existe'); return; }
@@ -1469,7 +1541,13 @@
     const tActual = data.tarjetas.find(t=>t.id===editingTarjetaId);
     if(!tActual) return;
     const tarjetaNombre = tActual.nombre;
-    data.tarjetas = data.tarjetas.filter(t=>t.id!==editingTarjetaId);
+    const nMovTC = data.movimientosTC.filter(m=>m.tarjeta===tarjetaNombre).length;
+    const nPlanesTC = data.planesCuotas.filter(p=>p.tarjeta===tarjetaNombre && p.activo).length;
+    const avisoTC = `¿Eliminar la tarjeta "${tarjetaNombre}"?\n\nSe borrarán también sus ${nMovTC} movimiento(s)`
+      + (nPlanesTC ? ` y se cancelarán ${nPlanesTC} pago(s) automático(s) de cuotas` : '')
+      + '.\n\nEsta acción no se puede deshacer (salvo restaurando una copia de seguridad).';
+    if(!confirm(avisoTC)) return;
+    data.tarjetas =data.tarjetas.filter(t=>t.id!==editingTarjetaId);
     data.movimientosTC = data.movimientosTC.filter(m=>m.tarjeta!==tarjetaNombre);
     data.planesCuotas = data.planesCuotas.filter(p=>p.tarjeta!==tarjetaNombre);
     save();
@@ -1503,8 +1581,9 @@
     const m = { id: uid(), tipo, cuenta, monto, descripcion: descripcion||'', categoria: categoria||'', groupId: groupId||null, fecha: now.toISOString(), fechaLabel: todayLabel() };
     data.movimientos.push(m);
     save();
+    encolarMovimientoSheet(m);
     render();
-    syncMovimientoBackground(m);
+    programarSync();
     return m;
   }
 
@@ -1531,10 +1610,11 @@
     const m = { id: uid(), tipo, tarjeta, monto, descripcion: descripcion||'', cuentaRelacionada: cuentaRelacionada||null, groupId: groupId||null, fecha: now.toISOString(), fechaLabel: todayLabel() };
     data.movimientosTC.push(m);
     save();
-    render();
-    syncMovimientoBackground({ tipo: m.tipo, cuenta: 'TC: '+tarjeta, monto: m.monto,
+    encolarMovimientoSheet({ tipo: m.tipo, cuenta: 'TC: '+tarjeta, monto: m.monto,
       descripcion: m.descripcion + (cuentaRelacionada ? ' · Cuenta origen: '+cuentaRelacionada : ''),
       fecha: m.fecha });
+    render();
+    programarSync();
     return m;
   }
 
@@ -1544,9 +1624,11 @@
     const conInteres = isOn('swCompraInteres');
     const ea = parseFloat(document.getElementById('inCompraEA').value || '0');
     const prev = document.getElementById('cuotaPreview');
-    if(!monto || !cuotas || cuotas<1){ prev.textContent = ''; return; }
+    if(!monto || !cuotas || cuotas<1 || cuotas>120){ prev.textContent = ''; return; }
     const valorCuota = calcularCuotaFija(monto, cuotas, conInteres ? ea : 0);
-    prev.textContent = `Cada cuota quedaría en ${fmt(valorCuota)} × ${cuotas} = ${fmt(valorCuota*cuotas)} en total.`;
+    const intereses = valorCuota*cuotas - monto;
+    prev.textContent = `Cada cuota quedaría en ${fmt(valorCuota)} × ${cuotas} = ${fmt(valorCuota*cuotas)} en total`
+      + (intereses > 0.5 ? ` (${fmt(intereses)} son intereses).` : '.');
   }
 
   document.getElementById('btnAddMovTC').onclick = ()=>{
@@ -1627,25 +1709,36 @@
       showToast('No hay cupo suficiente en '+tarjeta+' (disponible: '+fmt(cupoDisponible(tarjeta))+')');
       return;
     }
-    registrarMovimientoTC('Compra', tarjeta, monto, descripcion, null);
-
-    if(isOn('swProgramarCompra')){
+    // Se valida la programación ANTES de guardar la compra: antes la compra se
+    // guardaba aunque las cuotas estuvieran mal, y al corregir y reintentar quedaba duplicada.
+    const programar = isOn('swProgramarCompra');
+    let plan = null;
+    if(programar){
       const cuotas = parseInt(document.getElementById('inCompraCuotas').value || '0', 10);
       const fechaVal = document.getElementById('inCompraFecha').value;
       const cuentaCuotas = document.getElementById('inCompraCuenta').value;
       const conInteres = isOn('swCompraInteres');
       const ea = parseFloat(document.getElementById('inCompraEA').value || '0');
-      if(!cuotas || !isFinite(cuotas) || cuotas<1 || cuotas>120){ showToast('Compra guardada, pero el número de cuotas debe estar entre 1 y 120'); toggleOverlay('overlayMovTC', false); return; }
-      if(conInteres && (!isFinite(ea) || ea<0 || ea>200)){ showToast('Compra guardada, pero la tasa E.A. no es válida (debe estar entre 0% y 200%)'); toggleOverlay('overlayMovTC', false); return; }
-      if(!fechaVal){ showToast('Compra guardada, pero falta la fecha del primer pago para programarlo'); toggleOverlay('overlayMovTC', false); return; }
-      if(!cuentaCuotas){ showToast('Compra guardada, pero falta la cuenta que pagará las cuotas'); toggleOverlay('overlayMovTC', false); return; }
-      const montoCuota = calcularCuotaFija(monto, cuotas, conInteres ? ea : 0);
+      if(!cuotas || !isFinite(cuotas) || cuotas<1 || cuotas>120){ showToast('El número de cuotas debe estar entre 1 y 120'); return; }
+      if(conInteres && (!isFinite(ea) || ea<0 || ea>200)){ showToast('La tasa E.A. no es válida (debe estar entre 0% y 200%)'); return; }
+      if(!fechaVal || !Number.isFinite(new Date(fechaVal).getTime())){ showToast('Falta la fecha del primer pago para programarlo'); return; }
+      if(!cuentaCuotas || !data.cuentas.some(c=>c.nombre===cuentaCuotas)){ showToast('Falta la cuenta que pagará las cuotas'); return; }
+      const eaFinal = conInteres ? ea : 0;
       const inicio = new Date(fechaVal).toISOString();
-      data.planesCuotas.push({
+      plan = {
         id: uid(), tarjeta, cuenta: cuentaCuotas, cuotasTotal: cuotas, cuotasPagadas: 0,
-        montoCuota, descripcion, interesEA: conInteres ? ea : 0,
+        montoCuota: calcularCuotaFija(monto, cuotas, eaFinal),
+        capitalCuota: monto / cuotas, // solo el capital libera cupo en la tarjeta
+        descripcion, interesEA: eaFinal,
         inicio, proxima: inicio, activo: true
-      });
+      };
+    }
+
+    registrarMovimientoTC('Compra', tarjeta, monto, descripcion, null);
+
+    if(plan){
+      const cuotas = plan.cuotasTotal;
+      data.planesCuotas.push(plan);
       save();
       showToast('Compra guardada y pago automático programado a '+cuotas+' cuotas');
     } else {
@@ -1655,13 +1748,103 @@
   };
 
   // ---------- Google Sheets ----------
+  // Diseño de la sincronización:
+  // - Cada movimiento se guarda primero en el teléfono y se agrega a una cola
+  //   persistente (pendingRows, en localStorage). Nada se pierde si falla la red,
+  //   si vence el token o si se cierra la app a mitad de camino.
+  // - Una sola tarea sube la cola a la vez (queueSync), así nunca hay dos
+  //   creaciones de hoja en paralelo ni carreras sobre columnMap.
+  // - Toda respuesta de Google se revisa (sheetsFetch): un error HTTP ya no se
+  //   muestra como "Sincronizado".
+  // - Sin interacción del usuario nunca se abre la ventana de Google (el navegador
+  //   la bloquearía y la promesa quedaba colgada para siempre). Si el token venció,
+  //   la línea de estado lo indica y un toque la vuelve a pedir.
+  const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
+  let pendingRows = [];
+  let saldosPendiente = false;
+  let syncEnCurso = false;
+  let estiloIntentadoEnSesion = false;
+
+  function errorTexto(e){
+    if(e && e.message) return String(e.message);
+    if(typeof e === 'string') return e;
+    try{ return JSON.stringify(e); }catch(_){ return 'Error desconocido'; }
+  }
+
+  function loadPendingRows(){
+    const v = readJson(localStorage.getItem(PENDING_KEY));
+    const rows = v && typeof v === 'object' && !Array.isArray(v) ? v.rows : v;
+    saldosPendiente = !!(v && v.saldos);
+    if(!Array.isArray(rows)) return [];
+    return rows.filter(r=>Array.isArray(r) && r.length === 6).slice(-MAX_RECORDS).map(r=>r.map((x,i)=>{
+      if(i === 2) return safeAmount(x);
+      return sheetSafe(cleanText(String(x === null || x === undefined ? '' : x), 300));
+    }));
+  }
+  function savePendingRows(){
+    try{ localStorage.setItem(PENDING_KEY, JSON.stringify({rows: pendingRows, saldos: saldosPendiente})); }catch(e){}
+  }
+  function encolarMovimientoSheet(m){
+    pendingRows.push([
+      fechaHoraSheets(new Date(m.fecha)), m.tipo, m.monto,
+      sheetSafe(m.cuenta), sheetSafe(m.descripcion||''), sheetSafe(m.categoria||'')
+    ]);
+    if(pendingRows.length > MAX_RECORDS && !syncEnCurso) pendingRows.splice(0, pendingRows.length - MAX_RECORDS);
+    saldosPendiente = true;
+    savePendingRows();
+  }
+  function marcarSaldosSheet(){
+    saldosPendiente = true;
+    savePendingRows();
+    programarSync();
+  }
+  function syncHabilitado(){ return !!settings.syncActivo && !!settings.sheetId; }
+  function hayAlgoQueSubir(){ return pendingRows.length > 0 || saldosPendiente || !!settings.saldosHeaderDirty; }
+
+  function programarSync(){
+    if(!settings.syncActivo || !hayAlgoQueSubir()) return Promise.resolve();
+    return queueSync(()=>flushSheets());
+  }
+
+  let syncQueue = Promise.resolve();
+  function queueSync(taskFn){
+    syncQueue = syncQueue.then(taskFn).catch(()=>{}).then(()=> new Promise(r=>setTimeout(r,150)));
+    return syncQueue;
+  }
+
+  // Lo llama el toque en la línea de estado. getToken(true) se invoca de forma
+  // síncrona dentro del gesto del usuario para que el navegador permita la ventana de Google.
+  function reintentarSyncInteractivo(){
+    const tokenP = getToken(true);
+    tokenP.then(()=>{
+      settings.syncActivo = true; saveSettingsLS();
+      return queueSync(()=>flushSheets());
+    }).then(()=>{
+      if(lastError) showError(lastError, 'No se pudo sincronizar');
+      else showToast('Sincronizado con Google Sheets ✅');
+    }).catch(e=>{
+      lastError = errorTexto(e);
+      renderSyncStatus();
+      showError(lastError, 'No se pudo sincronizar');
+    });
+  }
+
+  function readCachedToken(){
+    const c = readJson(localStorage.getItem(TOKEN_KEY));
+    return (c && typeof c.access_token === 'string' && Number.isFinite(c.expires_at)) ? c : null;
+  }
+
+  let onTokenResponse = null, onTokenError = null;
   function getTokenClient(){
-    if(!HARDCODED_CLIENT_ID || HARDCODED_CLIENT_ID.indexOf('PEGA_AQUI') === 0 || typeof google === 'undefined') return null;
+    if(!HARDCODED_CLIENT_ID || HARDCODED_CLIENT_ID.indexOf('PEGA_AQUI') === 0 || typeof google === 'undefined' || !google.accounts || !google.accounts.oauth2) return null;
     if(!tokenClient){
       tokenClient = google.accounts.oauth2.initTokenClient({
         client_id: HARDCODED_CLIENT_ID,
         scope: 'https://www.googleapis.com/auth/drive.file',
-        callback: ()=>{}
+        callback: (resp)=>{ if(onTokenResponse) onTokenResponse(resp); },
+        // Sin esto, si la ventana se bloquea o el usuario la cierra, Google no avisa
+        // por "callback" y la promesa de getToken nunca terminaba.
+        error_callback: (err)=>{ if(onTokenError) onTokenError(err); }
       });
     }
     return tokenClient;
@@ -1669,18 +1852,55 @@
 
   function getToken(interactive){
     return new Promise((resolve,reject)=>{
-      const cached = JSON.parse(localStorage.getItem(TOKEN_KEY) || 'null');
+      const cached = readCachedToken();
       if(cached && cached.expires_at > Date.now()+60000){ resolve(cached.access_token); return; }
+      if(!interactive){ reject(new Error('token-expired: la sesión de Google venció, toca para volver a iniciar sesión')); return; }
       const tc = getTokenClient();
-      if(!tc){ reject('no-client-id'); return; }
-      tc.callback = (resp)=>{
-        if(resp.error){ reject(resp.error); return; }
-        const expires_at = Date.now() + (resp.expires_in*1000);
-        localStorage.setItem(TOKEN_KEY, JSON.stringify({access_token: resp.access_token, expires_at}));
-        resolve(resp.access_token);
+      if(!tc){ reject(new Error(typeof google === 'undefined' ? 'failed to fetch: no cargó el inicio de sesión de Google' : 'no-client-id')); return; }
+      let terminado = false;
+      const fin = (token, err)=>{
+        if(terminado) return;
+        terminado = true;
+        clearTimeout(timer);
+        onTokenResponse = null; onTokenError = null;
+        if(err) reject(err); else resolve(token);
       };
-      tc.requestAccessToken({ prompt: interactive ? 'consent' : '' });
+      const timer = setTimeout(()=>fin(null, new Error('timeout: Google no respondió al inicio de sesión')), 120000);
+      onTokenResponse = (resp)=>{
+        if(!resp || resp.error || !resp.access_token){
+          fin(null, new Error((resp && (resp.error_description || resp.error)) || 'access_denied'));
+          return;
+        }
+        const expires_at = Date.now() + (Number(resp.expires_in) || 3600)*1000;
+        try{ localStorage.setItem(TOKEN_KEY, JSON.stringify({access_token: resp.access_token, expires_at})); }catch(e){}
+        fin(resp.access_token);
+      };
+      onTokenError = (err)=> fin(null, new Error('popup ' + ((err && err.type) || 'closed')));
+      // 'consent' solo la primera vez; después basta con confirmar la cuenta.
+      tc.requestAccessToken({ prompt: cached ? '' : 'consent' });
     });
+  }
+
+  async function sheetsFetch(token, url, opts){
+    const o = opts || {};
+    const headers = {'Authorization':'Bearer '+token};
+    if(o.body) headers['Content-Type'] = 'application/json';
+    const res = await fetch(url, {method: o.method || 'GET', headers, body: o.body});
+    let j = null;
+    try{ j = await res.json(); }catch(e){}
+    if(!res.ok){
+      const msg = (j && j.error && j.error.message) ? j.error.message : ('HTTP '+res.status);
+      let err;
+      if(res.status === 401){
+        try{ localStorage.removeItem(TOKEN_KEY); }catch(e){}
+        err = new Error('token-expired: ' + msg);
+      } else {
+        err = new Error(msg);
+      }
+      err.status = res.status;
+      throw err;
+    }
+    return j || {};
   }
 
   function colLetter(idx0){
@@ -1689,7 +1909,7 @@
     return s;
   }
 
-  // ---------- Formato visual de la hoja (paleta de CashMap) ----------
+  // ---------- Formato visual de la hoja ----------
   const XL_NAVY = {red:0.0824, green:0.1333, blue:0.2196};   // --ink
   const XL_MINT = {red:0.0824, green:0.6039, blue:0.5020};   // --mint-deep
   const XL_MINT_SOFT = {red:0.851, green:0.961, blue:0.925}; // --up-soft / --mint-soft
@@ -1698,14 +1918,7 @@
 
   async function sheetsBatchUpdate(token, sheetId, requests){
     if(!requests.length) return;
-    const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${sheetId}:batchUpdate`, {
-      method:'POST', headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},
-      body: JSON.stringify({requests})
-    });
-    if(!res.ok){
-      const j = await res.json().catch(()=>({}));
-      throw new Error((j.error && j.error.message) ? j.error.message : ('HTTP '+res.status));
-    }
+    await sheetsFetch(token, `${SHEETS_API}/${sheetId}:batchUpdate`, {method:'POST', body: JSON.stringify({requests})});
   }
 
   function xlHeaderRequest(gridId, endColumnIndex){
@@ -1755,7 +1968,22 @@
   }
 
   async function aplicarFormatoHoja(token, spreadsheetId, gridMov, gridSaldos){
-    const requests = [
+    // Antes de agregar bandas y reglas de color se borran las que ya existan: Google
+    // rechaza "addBanding" sobre un rango que ya tiene bandas, y como el lote es
+    // atómico, fallaba todo el formato y se reintentaba en cada sincronización.
+    const info = await sheetsFetch(token, `${SHEETS_API}/${spreadsheetId}?fields=sheets(properties(sheetId),bandedRanges(bandedRangeId),conditionalFormats(ranges))`);
+    const limpiar = [];
+    (info.sheets || []).forEach(s=>{
+      const gid = s.properties && s.properties.sheetId;
+      if(gid !== gridMov && gid !== gridSaldos) return;
+      (s.bandedRanges || []).forEach(b=> limpiar.push({ deleteBanding: { bandedRangeId: b.bandedRangeId } }));
+      if(gid === gridMov){
+        for(let i = (s.conditionalFormats || []).length - 1; i >= 0; i--){
+          limpiar.push({ deleteConditionalFormatRule: { sheetId: gid, index: i } });
+        }
+      }
+    });
+    const requests = limpiar.concat([
       // Idioma/formato regional: evita ambigüedad en fechas (DD/MM vs MM/DD) sin importar la cuenta de Google usada.
       { updateSpreadsheetProperties: { properties: { locale:'es_CO' }, fields:'locale' } },
 
@@ -1769,8 +1997,8 @@
 
       xlRowHeight(gridMov, 0, 1, 30),
       xlRowHeight(gridSaldos, 0, 1, 30),
-      xlRowHeight(gridMov, 1, 2000, 24),
-      xlRowHeight(gridSaldos, 1, 2000, 24),
+      xlRowHeight(gridMov, 1, 1000, 24),
+      xlRowHeight(gridSaldos, 1, 1000, 24),
 
       { addBanding: { bandedRange: { range:{sheetId:gridMov, startRowIndex:1, startColumnIndex:0, endColumnIndex:6},
           rowProperties: { firstBandColor:XL_WHITE, secondBandColor:XL_MINT_SOFT } } } },
@@ -1832,110 +2060,128 @@
             format: { backgroundColor: XL_MINT_SOFT }
           }
         }}}
-    ];
+    ]);
     await sheetsBatchUpdate(token, spreadsheetId, requests);
   }
 
   async function obtenerGridIds(token, spreadsheetId){
-    const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties`, {
-      headers:{'Authorization':'Bearer '+token}
-    });
-    const j = await res.json();
-    if(!res.ok) throw new Error((j.error && j.error.message) ? j.error.message : ('HTTP '+res.status));
-    const mov = j.sheets.find(s=>s.properties.title==='Movimientos');
-    const sal = j.sheets.find(s=>s.properties.title==='Saldos');
+    const j = await sheetsFetch(token, `${SHEETS_API}/${spreadsheetId}?fields=sheets.properties`);
+    const hojas = Array.isArray(j.sheets) ? j.sheets : [];
+    const mov = hojas.find(s=>s.properties && s.properties.title==='Movimientos');
+    const sal = hojas.find(s=>s.properties && s.properties.title==='Saldos');
     if(!mov || !sal) throw new Error('No se encontraron las hojas Movimientos/Saldos');
     return { gridMov: mov.properties.sheetId, gridSaldos: sal.properties.sheetId };
   }
 
-  const ESTILO_HOJA_VERSION = 4;
+  const ESTILO_HOJA_VERSION = 5;
+  const ENCABEZADO_MOV = ['Fecha','Tipo','Cantidad','Cuenta','Descripción','Categoría'];
+
+  function olvidarHoja(){
+    settings.sheetId = '';
+    settings.columnMap = {};
+    settings.gridMov = undefined;
+    settings.gridSaldos = undefined;
+    settings.estiloVersion = undefined;
+    settings.saldosHeaderDirty = false;
+    saveSettingsLS();
+  }
 
   async function ensureSheet(token){
     if(settings.sheetId){
-      if(settings.estiloVersion !== ESTILO_HOJA_VERSION){
+      // El formato es cosmético: se intenta una vez por sesión y, si falla, no
+      // bloquea la sincronización ni se reintenta en cada movimiento.
+      if(settings.estiloVersion !== ESTILO_HOJA_VERSION && !estiloIntentadoEnSesion){
+        estiloIntentadoEnSesion = true;
         try{
-          const ids = (settings.gridMov!==undefined && settings.gridSaldos!==undefined)
+          const ids = (Number.isInteger(settings.gridMov) && Number.isInteger(settings.gridSaldos))
             ? { gridMov: settings.gridMov, gridSaldos: settings.gridSaldos }
             : await obtenerGridIds(token, settings.sheetId);
           settings.gridMov = ids.gridMov;
           settings.gridSaldos = ids.gridSaldos;
           // Asegura el encabezado "Categoría" en hojas creadas antes de esta función.
-          await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${settings.sheetId}/values/Movimientos!A1:F1?valueInputOption=RAW`, {
-            method:'PUT', headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},
-            body: JSON.stringify({values:[['Fecha','Tipo','Cantidad','Cuenta','Descripción','Categoría']]})
+          await sheetsFetch(token, `${SHEETS_API}/${settings.sheetId}/values/Movimientos!A1:F1?valueInputOption=RAW`, {
+            method:'PUT', body: JSON.stringify({values:[ENCABEZADO_MOV]})
           });
           await aplicarFormatoHoja(token, settings.sheetId, ids.gridMov, ids.gridSaldos);
           settings.estiloVersion = ESTILO_HOJA_VERSION;
           saveSettingsLS();
-        }catch(e){ /* el formato es cosmético, si falla no debe romper la sincronización */ }
+        }catch(e){
+          if(e && e.status === 404) throw e; // la hoja ya no existe: lo maneja flushSheets
+          logSecurityEvent('sync_call_failed', 'Formato de hoja: '+errorTexto(e));
+        }
       }
       return settings.sheetId;
     }
-    const res = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
+    const j = await sheetsFetch(token, SHEETS_API, {
       method:'POST',
-      headers:{'Authorization':'Bearer '+token, 'Content-Type':'application/json'},
       body: JSON.stringify({
         properties: {title:'Reckly'},
         sheets: [{properties:{title:'Movimientos'}}, {properties:{title:'Saldos'}}]
       })
     });
-    const j = await res.json();
-    if(!res.ok || !j.spreadsheetId){
-      const msg = (j.error && j.error.message) ? j.error.message : ('HTTP '+res.status);
-      throw new Error(msg);
-    }
+    if(!j.spreadsheetId || !SHEET_ID_RE.test(j.spreadsheetId)) throw new Error('Google no devolvió un identificador de hoja válido');
+    const hojas = Array.isArray(j.sheets) ? j.sheets : [];
+    const mov = hojas.find(s=>s.properties && s.properties.title==='Movimientos') || hojas[0];
+    const sal = hojas.find(s=>s.properties && s.properties.title==='Saldos') || hojas[1];
     settings.sheetId = j.spreadsheetId;
     settings.columnMap = {};
-    settings.gridMov = j.sheets[0].properties.sheetId;
-    settings.gridSaldos = j.sheets[1].properties.sheetId;
+    settings.gridMov = mov ? mov.properties.sheetId : undefined;
+    settings.gridSaldos = sal ? sal.properties.sheetId : undefined;
+    settings.saldosHeaderDirty = true;
     saveSettingsLS();
-    await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${settings.sheetId}/values/Movimientos!A1:F1?valueInputOption=RAW`, {
-      method:'PUT', headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},
-      body: JSON.stringify({values:[['Fecha','Tipo','Cantidad','Cuenta','Descripción','Categoría']]})
+    await sheetsFetch(token, `${SHEETS_API}/${settings.sheetId}/values/Movimientos!A1:F1?valueInputOption=RAW`, {
+      method:'PUT', body: JSON.stringify({values:[ENCABEZADO_MOV]})
     });
-    await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${settings.sheetId}/values/Saldos!A1:B1?valueInputOption=RAW`, {
-      method:'PUT', headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},
-      body: JSON.stringify({values:[['Fecha','Total disponible']]})
-    });
-    try{
-      await aplicarFormatoHoja(token, settings.sheetId, settings.gridMov, settings.gridSaldos);
-      settings.estiloVersion = ESTILO_HOJA_VERSION;
-      saveSettingsLS();
+    estiloIntentadoEnSesion = true;
+    if(Number.isInteger(settings.gridMov) && Number.isInteger(settings.gridSaldos)){
+      try{
+        await aplicarFormatoHoja(token, settings.sheetId, settings.gridMov, settings.gridSaldos);
+        settings.estiloVersion = ESTILO_HOJA_VERSION;
+        saveSettingsLS();
+      }catch(e){ logSecurityEvent('sync_call_failed', 'Formato de hoja nueva: '+errorTexto(e)); }
     }
-    catch(e){ /* el formato es cosmético, si falla no debe romper la creación de la hoja */ }
+    saldosPendiente = true;
+    savePendingRows();
     return settings.sheetId;
   }
 
+  function maxColumnIndex(){
+    const usados = Object.keys(settings.columnMap).map(k=>settings.columnMap[k]);
+    return usados.length ? Math.max(...usados) : 1;
+  }
+
   async function ensureColumnsForAccounts(token, sheetId){
-    let changed = false;
+    let changed = !!settings.saldosHeaderDirty;
     data.cuentas.forEach(c=>{
-      if(!(c.nombre in settings.columnMap)){
-        const nextIndex = 2 + Object.keys(settings.columnMap).length;
-        settings.columnMap[c.nombre] = nextIndex;
+      // hasOwn en vez de "in": con "in", una cuenta llamada "toString" se
+      // confundía con una propiedad heredada y nunca recibía su columna.
+      if(!hasOwn(settings.columnMap, c.nombre)){
+        settings.columnMap[c.nombre] = Math.max(1, maxColumnIndex()) + 1;
         changed = true;
       }
     });
-    if(changed){
-      saveSettingsLS();
-      const maxIndex = 1 + Object.keys(settings.columnMap).length;
-      const header = new Array(maxIndex+1).fill('');
-      header[0] = 'Fecha'; header[1] = 'Total disponible';
-      Object.entries(settings.columnMap).forEach(([nombre, idx])=>{ header[idx] = nombre; });
-      const lastLetter = colLetter(maxIndex);
-      await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/Saldos!A1:${lastLetter}1?valueInputOption=RAW`, {
-        method:'PUT', headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},
-        body: JSON.stringify({values:[header]})
-      });
-      if(settings.gridSaldos!==undefined){
-        try{
-          await sheetsBatchUpdate(token, sheetId, [
-            xlHeaderRequest(settings.gridSaldos, maxIndex+1),
-            xlBodyFontRequest(settings.gridSaldos, maxIndex+1),
-            xlCurrencyRequest(settings.gridSaldos, 1, maxIndex+1),
-            xlColWidth(settings.gridSaldos, maxIndex, maxIndex+1, 130)
-          ]);
-        }catch(e){ /* cosmético, no bloquea */ }
-      }
+    if(!changed) return;
+    settings.saldosHeaderDirty = true; // se apaga solo si Google confirma el encabezado
+    saveSettingsLS();
+    const maxIndex = maxColumnIndex();
+    const header = new Array(maxIndex+1).fill('');
+    header[0] = 'Fecha'; header[1] = 'Total disponible';
+    Object.keys(settings.columnMap).forEach(nombre=>{ header[settings.columnMap[nombre]] = sheetSafe(nombre); });
+    const lastLetter = colLetter(maxIndex);
+    await sheetsFetch(token, `${SHEETS_API}/${sheetId}/values/Saldos!A1:${lastLetter}1?valueInputOption=RAW`, {
+      method:'PUT', body: JSON.stringify({values:[header]})
+    });
+    settings.saldosHeaderDirty = false;
+    saveSettingsLS();
+    if(Number.isInteger(settings.gridSaldos)){
+      try{
+        await sheetsBatchUpdate(token, sheetId, [
+          xlHeaderRequest(settings.gridSaldos, maxIndex+1),
+          xlBodyFontRequest(settings.gridSaldos, maxIndex+1),
+          xlCurrencyRequest(settings.gridSaldos, 1, maxIndex+1),
+          xlColWidth(settings.gridSaldos, 2, maxIndex+1, 130)
+        ]);
+      }catch(e){ /* cosmético, no bloquea */ }
     }
   }
 
@@ -1948,63 +2194,70 @@
 
   async function appendSaldosRow(token, sheetId){
     await ensureColumnsForAccounts(token, sheetId);
-    const maxIndex = Object.keys(settings.columnMap).length ? (1 + Object.keys(settings.columnMap).length) : 1;
+    const maxIndex = maxColumnIndex();
     const row = new Array(maxIndex+1).fill('');
-    const now = new Date();
-    row[0] = fechaHoraSheets(now);
+    row[0] = fechaHoraSheets(new Date());
     const total = data.cuentas.filter(c=>c.incluirTotal).reduce((a,c)=>a+saldoCuenta(c.nombre),0);
     row[1] = Math.round(total);
-    Object.entries(settings.columnMap).forEach(([nombre, idx])=>{
+    Object.keys(settings.columnMap).forEach(nombre=>{
       const cuenta = data.cuentas.find(c=>c.nombre===nombre);
-      row[idx] = cuenta ? Math.round(saldoCuenta(nombre)) : '';
+      row[settings.columnMap[nombre]] = cuenta ? Math.round(saldoCuenta(nombre)) : '';
     });
     const lastLetter = colLetter(maxIndex);
-    await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/Saldos!A:${lastLetter}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, {
-      method:'POST', headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},
-      body: JSON.stringify({values:[row]})
+    await sheetsFetch(token, `${SHEETS_API}/${sheetId}/values/Saldos!A:${lastLetter}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, {
+      method:'POST', body: JSON.stringify({values:[row]})
     });
   }
 
-  // Cola de sincronización: evita ráfagas de peticiones simultáneas a la API de
-  // Google (por ejemplo si se acumularon muchos movimientos automáticos pendientes
-  // tras varios días sin abrir la app). Procesa una a la vez, con una pequeña
-  // pausa entre cada una, en vez de disparar todas en paralelo.
-  let syncQueue = Promise.resolve();
-  function queueSync(taskFn){
-    syncQueue = syncQueue.then(taskFn).catch(()=>{}).then(()=> new Promise(r=>setTimeout(r,150)));
-    return syncQueue;
-  }
-
-  async function syncMovimientoBackground(m){
-    try{
-      const token = await getToken(false);
-      const sheetId = await ensureSheet(token);
-      const fecha = fechaHoraSheets(new Date(m.fecha));
-      await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/Movimientos!A:F:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, {
-        method:'POST', headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},
-        body: JSON.stringify({values:[[fecha, m.tipo, m.monto, sheetSafe(m.cuenta), sheetSafe(m.descripcion||''), sheetSafe(m.categoria||'')]]})
+  async function subirPendientes(token, sheetId){
+    while(pendingRows.length){
+      const lote = pendingRows.slice(0, 500);
+      await sheetsFetch(token, `${SHEETS_API}/${sheetId}/values/Movimientos!A:F:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, {
+        method:'POST', body: JSON.stringify({values: lote})
       });
+      // Solo se quitan de la cola después de que Google confirmó que los recibió.
+      pendingRows.splice(0, lote.length);
+      saldosPendiente = true;
+      savePendingRows();
+      renderSyncStatus();
+    }
+    if(saldosPendiente || settings.saldosHeaderDirty){
       await appendSaldosRow(token, sheetId);
-      lastError = null;
-      render();
-    }catch(e){
-      lastError = (e && e.message) ? e.message : (typeof e==='string' ? e : JSON.stringify(e));
-      logSecurityEvent('sync_call_failed', 'Movimientos.append: '+lastError);
-      render();
+      saldosPendiente = false;
+      savePendingRows();
     }
   }
 
-  async function syncSaldosBackground(){
+  async function flushSheets(){
+    if(!settings.syncActivo) return;
+    if(!hayAlgoQueSubir() && settings.sheetId){ lastError = null; renderSyncStatus(); return; }
+    syncEnCurso = true;
+    renderSyncStatus();
     try{
       const token = await getToken(false);
-      const sheetId = await ensureSheet(token);
-      await appendSaldosRow(token, sheetId);
+      let sheetId;
+      try{
+        sheetId = await ensureSheet(token);
+        await subirPendientes(token, sheetId);
+      }catch(e){
+        // La hoja fue borrada definitivamente: se crea una nueva y se suben los pendientes.
+        if(e && e.status === 404 && settings.sheetId){
+          logSecurityEvent('sheet_missing', 'La hoja configurada ya no existe; se crea una nueva');
+          olvidarHoja();
+          sheetId = await ensureSheet(token);
+          await subirPendientes(token, sheetId);
+          showToast('Tu hoja anterior ya no existía: se creó una nueva en Google Drive');
+        } else {
+          throw e;
+        }
+      }
       lastError = null;
-      render();
     }catch(e){
-      lastError = (e && e.message) ? e.message : (typeof e==='string' ? e : JSON.stringify(e));
-      logSecurityEvent('sync_call_failed', 'Saldos.append: '+lastError);
-      render();
+      lastError = errorTexto(e);
+      logSecurityEvent('sync_call_failed', lastError);
+    }finally{
+      syncEnCurso = false;
+      renderSyncStatus();
     }
   }
 
@@ -2013,17 +2266,24 @@
       showToast('Falta configurar el Client ID de Google en el código de la app');
       return;
     }
+    showToast('Conectando con Google...');
+    // getToken(true) se llama sin await previo: debe ocurrir dentro del toque del
+    // usuario para que el navegador permita abrir la ventana de Google.
+    const tokenP = getToken(true);
     try{
-      showToast('Conectando con Google...');
-      const token = await getToken(true);
-      const sheetId = await ensureSheet(token);
-      await appendSaldosRow(token, sheetId);
-      lastError = null;
+      await tokenP;
+      settings.syncActivo = true;
+      saveSettingsLS();
+      saldosPendiente = true;
+      savePendingRows();
+      await queueSync(()=>flushSheets());
+      if(lastError) throw new Error(lastError);
       render();
       logSecurityEvent('login_success', 'Conexión con Google Drive establecida');
       showToast('Conectado y sincronizado ✅');
     }catch(e){
-      const detalle = (e && e.message) ? e.message : (typeof e==='string' ? e : JSON.stringify(e));
+      const detalle = errorTexto(e);
+      lastError = settings.syncActivo ? detalle : null;
       logSecurityEvent('login_failure', detalle);
       showError(detalle, 'No se pudo conectar con Google');
       render();
@@ -2031,17 +2291,50 @@
   };
 
   // ---------- Quick add por URL (Atajos) ----------
+  // Interpreta montos como los envía un Atajo con configuración regional colombiana:
+  // "1.500" = mil quinientos, "1500,5" = mil quinientos y medio. Antes "1.500" se
+  // leía como 1,5 y "12abc" se aceptaba como 12.
+  function parseMontoAtajo(raw){
+    let s = String(raw || '').trim().replace(/[\s$]/g,'');
+    if(!/^\d[\d.,]*$/.test(s)) return NaN;
+    if(s.includes(',') && s.includes('.')){
+      if(s.lastIndexOf(',') > s.lastIndexOf('.')) s = s.replace(/\./g,'').replace(',', '.');
+      else s = s.replace(/,/g,'');
+    } else if(s.includes(',')){
+      s = /^\d{1,3}(,\d{3})+$/.test(s) ? s.replace(/,/g,'') : s.replace(',', '.');
+    } else if(/^\d{1,3}(\.\d{3})+$/.test(s)){
+      s = s.replace(/\./g,'');
+    }
+    const n = Number(s);
+    return Number.isFinite(n) ? n : NaN;
+  }
+
   function processQuickAdd(){
     const p = new URLSearchParams(window.location.search);
     if(!p.has('quickadd')) return;
-    const tipo = p.get('tipo') === 'Egreso' ? 'Egreso' : 'Ingreso';
-    const cuenta = (p.get('cuenta') || '').slice(0, 60);
-    const monto = parseFloat(p.get('monto') || '0');
-    const desc = (p.get('desc') || '').slice(0, 200);
     history.replaceState({}, '', window.location.pathname);
-    if(!cuenta || !monto || !isFinite(monto) || monto<=0 || monto>1e12 || !data.cuentas.some(c=>c.nombre===cuenta)){
+    const tipoRaw = (p.get('tipo') || '').trim().toLowerCase();
+    const tipo = tipoRaw === 'egreso' ? 'Egreso' : tipoRaw === 'ingreso' ? 'Ingreso' : '';
+    const cuentaRaw = cleanText(p.get('cuenta') || '', 60);
+    const cuentaObj = data.cuentas.find(c=>c.nombre===cuentaRaw) || data.cuentas.find(c=>c.nombre.toLowerCase()===cuentaRaw.toLowerCase());
+    const monto = parseMontoAtajo(p.get('monto'));
+    const desc = cleanText(p.get('desc') || '', 200);
+    if(!tipo || !cuentaObj || !Number.isFinite(monto) || monto<=0 || monto>MAX_AMOUNT){
       logSecurityEvent('quickadd_rejected', 'Parámetros inválidos o cuenta inexistente en URL de Atajo');
-      showToast('No se pudo registrar: revisa cuenta/monto del Atajo');
+      showToast('No se pudo registrar: revisa tipo (Ingreso/Egreso), cuenta y monto del Atajo');
+      return;
+    }
+    const cuenta = cuentaObj.nombre;
+    if(tipo === 'Egreso' && (saldoCuenta(cuenta) - monto) < 0){
+      logSecurityEvent('quickadd_rejected', 'Saldo insuficiente');
+      showToast('No hay saldo suficiente en '+cuenta+' (disponible: '+fmt(saldoCuenta(cuenta))+')');
+      return;
+    }
+    // Cualquier página o mensaje podría abrir este enlace: siempre se confirma con el usuario.
+    const ok = confirm(`¿Registrar este movimiento del Atajo?\n\n${tipo}: ${fmt(monto)}\nCuenta: ${cuenta}${desc ? '\nDescripción: '+desc : ''}`);
+    if(!ok){
+      logSecurityEvent('quickadd_rejected', 'Cancelado por el usuario');
+      showToast('Movimiento del Atajo cancelado');
       return;
     }
     registrarMovimiento(tipo, cuenta, monto, desc);
@@ -2138,5 +2431,8 @@
   });
 
   if(huboAutomaticos || huboCuotas) showToast('Se registraron movimientos programados automáticos');
-  processQuickAdd();
+  // Sube lo que haya quedado pendiente de sesiones anteriores (si el token sigue vigente).
+  programarSync();
+  // Se deja pintar la pantalla antes de mostrar la confirmación del Atajo.
+  setTimeout(processQuickAdd, 60);
 })();

@@ -21,7 +21,8 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.5.1/chart.umd.min.js"></script>
+<!-- Versión fijada + Subresource Integrity: si el archivo del CDN cambia, el navegador no lo ejecuta. -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.5.1/chart.umd.min.js" integrity="sha512-WoViKhKD4qI2WruSZqv9+kvM4WfFhUMQCLN4QlDTt5aU56fLQy2gYoxWIqlEnXqJy/+Ac5q/hk1oWfqnMDhwMA==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <style>
   :root{
     --ink:#152238; --ink-soft:#3c4a63; --paper:#f0f3f7; --card:#ffffff; --line:#e4e8f0;
@@ -350,7 +351,7 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-08-16-19</div>
+    <div style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-11-28-01</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>
@@ -435,7 +436,7 @@
     </div>
     <div class="field" id="fieldEA" style="display:none;">
       <label>Tasa efectiva anual (E.A. %)</label>
-      <input type="number" id="inEA" class="num-input" placeholder="Ej. 12.5" inputmode="decimal">
+      <input type="number" id="inEA" class="num-input" placeholder="Ej. 12.5" inputmode="decimal" min="0" max="100" step="any">
     </div>
     <div class="swrow">
       <span class="swlabel">Programar movimientos automáticos</span>
@@ -601,7 +602,7 @@
     </div>
     <div class="field">
       <label>Descripción (opcional)</label>
-      <input type="text" id="inMovTCDesc" placeholder="Ej. Mercado, tecnología...">
+      <input type="text" id="inMovTCDesc" placeholder="Ej. Mercado, tecnología..." maxlength="200">
     </div>
 
     <div class="field" id="fieldPagoCuenta" style="display:none;">
@@ -617,7 +618,7 @@
       <div id="programarCompraFields" style="display:none;">
         <div class="field">
           <label>¿A cuántas cuotas?</label>
-          <input type="number" id="inCompraCuotas" min="1" placeholder="Ej. 6">
+          <input type="number" id="inCompraCuotas" min="1" max="120" step="1" placeholder="Ej. 6" inputmode="numeric">
         </div>
         <div class="field">
           <label>Fecha y hora del primer pago</label>
@@ -629,7 +630,7 @@
         </div>
         <div class="field" id="fieldCompraEA" style="display:none;">
           <label>Tasa efectiva anual (E.A. %)</label>
-          <input type="number" id="inCompraEA" placeholder="Ej. 24" inputmode="decimal">
+          <input type="number" id="inCompraEA" placeholder="Ej. 24" inputmode="decimal" min="0" max="200" step="any">
         </div>
         <div class="field">
           <label>Cuenta que pagará las cuotas</label>

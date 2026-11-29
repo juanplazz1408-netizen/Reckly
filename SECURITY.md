@@ -10,7 +10,8 @@ No contiene secretos, tokens, credenciales ni valores reales. Cualquier ejemplo 
 
 - **Todo dato dinámico insertado en el DOM debe pasar por una función de escape** (`escapeHtml`) antes de usarse en `innerHTML`. Preferir `textContent` siempre que no se necesite HTML real.
 - **Ningún valor de texto proveniente del usuario o de una URL se envía a Google Sheets con `valueInputOption=USER_ENTERED` sin neutralizar previamente** los caracteres `= + - @` al inicio de la cadena (prevención de inyección de fórmulas).
-- **Todo parámetro leído de `URLSearchParams` (ej. el flujo `quickadd` del Atajo) se trata como entrada no confiable**: se valida tipo, longitud y contenido antes de usarse en cualquier parte de la UI o de una petición a la API.
+- **Todo parámetro leído de `URLSearchParams` (ej. el flujo `quickadd` del Atajo) se trata como entrada no confiable**: se valida tipo, longitud y contenido antes de usarse en cualquier parte de la UI o de una petición a la API. Como cualquier página o mensaje puede abrir un enlace `?quickadd=...`, **la app siempre pide confirmación al usuario** (mostrando tipo, monto y cuenta) antes de registrar el movimiento, y aplica la misma regla de saldo suficiente que el formulario.
+- **Todo nombre de cuenta o tarjeta se valida con `safeKey()` al crearlo**, con el mismo criterio que al cargarlo; así no se pueden crear nombres (`constructor`, `__proto__`, `prototype`) que la app luego descartaría al reabrir.
 - **No se usa `eval()`, `new Function()` ni `document.write()`** en ningún punto del código.
 - Antes de cada entrega de una nueva versión, se revisa que no se haya introducido HTML/JS sin escapar en ningún punto que reciba datos del usuario.
 - Se mantiene una única fuente de verdad del archivo desplegado (el repositorio de GitHub); nunca se asume que una copia local de trabajo está sincronizada con lo publicado sin verificarlo explícitamente.
@@ -38,8 +39,9 @@ No contiene secretos, tokens, credenciales ni valores reales. Cualquier ejemplo 
 - La autenticación se realiza exclusivamente vía **Google Identity Services (OAuth 2.0, flujo de token implícito para SPA)**. Reckly nunca ve, procesa ni almacena una contraseña — la identidad del usuario la verifica Google, no esta app.
 - El scope usado es `drive.file` (acceso solo a archivos creados por la app), ya migrado desde el `spreadsheets` original.
 - Los tokens de acceso:
-  - Tienen vida corta (gestionada por Google, típicamente ~1 hora) y ya se revisan contra `expires_at` antes de reutilizarse.
-  - Se solicitan de nuevo cuando expiran; no se debe implementar ningún mecanismo para extender su vida artificialmente.
+  - Tienen vida corta (gestionada por Google, típicamente ~1 hora) y ya se revisan contra `expires_at` antes de reutilizarse. Una respuesta `401` de Google borra el token guardado.
+  - Se solicitan de nuevo cuando expiran, **siempre a partir de un toque del usuario** (botón Conectar o la línea de estado); en segundo plano nunca se abre la ventana de Google. No se debe implementar ningún mecanismo para extender su vida artificialmente.
+  - El cliente de token se crea con `error_callback`, de modo que una ventana bloqueada o cerrada termina en un error visible en vez de dejar la sincronización esperando indefinidamente.
   - El usuario tiene una opción visible en Ajustes ("Desconectar Google Drive") para **revocar el acceso** (`google.accounts.oauth2.revoke`) y limpiar el token local — implementado.
 - No existe (ni debe existir) un "rol" o "permiso" interno dentro de la app: cada usuario solo controla su propio dispositivo y su propia hoja de cálculo.
 
@@ -50,7 +52,8 @@ Reckly no tiene backend propio, por lo que categorías como sesiones de servidor
 - **MFA**: se activa en la cuenta de Google del usuario (myaccount.google.com/security → Verificación en dos pasos), no dentro de Reckly. Es la protección real, porque la identidad de Reckly ES la cuenta de Google.
 - **IDOR/BOLA**: el identificador de la hoja (`sheetId`) se lee solo de `localStorage`, nunca de un parámetro manipulable por URL. Aunque se alterara localmente, el scope `drive.file` hace que Google rechace cualquier intento de acceder a un archivo que el token del usuario no esté autorizado a tocar — el control de acceso real lo aplica Google, por diseño del scope, no un chequeo propio de Reckly.
 - **CSRF**: no aplica porque no hay cookies de sesión que un sitio externo pueda "montar" automáticamente; el token viaja en un header `Authorization` que solo el propio JavaScript de Reckly puede adjuntar.
-- **Rate limiting hacia Google**: las sincronizaciones automáticas (movimientos programados, cuotas de tarjeta) pasan por una cola (`queueSync`) que las procesa una por una en vez de en ráfaga, para no agotar la cuota de la API de Google si se acumulan muchas pendientes.
+- **Rate limiting hacia Google**: **todas** las sincronizaciones (manuales, programadas y cuotas de tarjeta) pasan por una única cola (`queueSync`) que las procesa una por una; los movimientos pendientes se envían en lotes de hasta 500 filas por petición. Esto también evita que dos tareas en paralelo creen dos hojas.
+- **Cola persistente de sincronización**: cada movimiento se guarda primero en el dispositivo y en una cola (`finanzas-pending-sync` en `localStorage`). Solo se quita de la cola cuando Google confirma la escritura (`res.ok`); un fallo de red, un token vencido o cerrar la app no pierden filas.
 
 ## 5. Manejo seguro de archivos
 
@@ -65,11 +68,12 @@ Controles implementados en esa entrada, y obligatorios para cualquier futura:
 - **Confirmación explícita del usuario** antes de aplicar la restauración, mostrando un resumen de lo que se va a importar, porque la operación reemplaza los datos existentes.
 - El archivo se lee en memoria y nunca se escribe en ningún almacenamiento persistente fuera de los datos ya validados.
 
-- **Validación por elemento al restaurar**: además de comprobar que las colecciones sean arrays, cada cuenta, movimiento, tarjeta y plan de cuotas importado se reconstruye campo por campo — se fuerza el tipo esperado (números como números, textos con longitud máxima, tipos de movimiento contra lista blanca), se descartan entradas malformadas, y se ignoran las claves peligrosas (`__proto__`, `constructor`) en `columnMap`. Un archivo bien formado por fuera pero corrupto o malicioso por dentro no puede introducir valores que rompan la app.
+- **Validación por elemento al restaurar**: además de comprobar que las colecciones sean arrays, cada cuenta, movimiento, tarjeta y plan de cuotas importado pasa por **la misma función `sanitizeData()`** que valida los datos guardados en el dispositivo (no una versión paralela más permisiva). Se reconstruye campo por campo — se fuerza el tipo esperado (números como números, textos con longitud máxima, tipos de movimiento contra lista blanca), se descartan entradas malformadas, emojis, colores y frecuencias se comparan contra listas blancas, y se ignoran las claves peligrosas (`__proto__`, `constructor`, `prototype`) en `columnMap`. El `sheetId` de la copia solo se acepta si tiene formato válido. Un archivo bien formado por fuera pero corrupto o malicioso por dentro no puede introducir valores que rompan la app.
+- **Confirmación antes de borrar**: eliminar una cuenta o una tarjeta pide confirmación explícita indicando cuántos movimientos y pagos de cuotas se borrarán, porque no se puede deshacer.
 
 ### 5.1 Carga de configuración local (prototype pollution)
 
-La configuración guardada en `localStorage` se carga mediante `safeMergeSettings()`, que copia únicamente las claves de una lista blanca (`clientId`, `sheetId`, `ocultar`, `columnMap`, `tcActivado`, `gridMov`, `gridSaldos`, `estiloVersion`). Se reemplazó el uso anterior de `Object.assign(settings, JSON.parse(...))`, que copiaba cualquier clave del JSON —incluida una `__proto__` maliciosa— y podía alterar el comportamiento global de la aplicación. Regla obligatoria: **nunca fusionar JSON no confiable con `Object.assign`, spread ni deep-merge sin lista blanca de claves.**
+La configuración guardada en `localStorage` se carga mediante `safeMergeSettings()`, que copia únicamente las claves de una lista blanca (`clientId`, `sheetId`, `ocultar`, `columnMap`, `tcActivado`, `gridMov`, `gridSaldos`, `estiloVersion`, `syncActivo`, `saldosHeaderDirty`) y fuerza el tipo de cada una. Se reemplazó el uso anterior de `Object.assign(settings, JSON.parse(...))`, que copiaba cualquier clave del JSON —incluida una `__proto__` maliciosa— y podía alterar el comportamiento global de la aplicación. Regla obligatoria: **nunca fusionar JSON no confiable con `Object.assign`, spread ni deep-merge sin lista blanca de claves.**
 
 ### 5.2 Límites numéricos obligatorios en formularios
 
@@ -80,7 +84,8 @@ Todo campo numérico con impacto en cálculos financieros tiene un rango validad
 - Toda librería de terceros cargada desde un CDN (ej. Chart.js) debe:
   - Fijarse a una **versión específica** (nunca `latest`).
   - Verificarse periódicamente contra avisos de seguridad conocidos (CVEs).
-  - Incluir el atributo `integrity` (Subresource Integrity) siempre que el CDN lo soporte.
+  - Incluir el atributo `integrity` (Subresource Integrity) siempre que el CDN lo soporte. **Implementado** para Chart.js 4.5.1 (`sha512-…` + `crossorigin="anonymous"`). Al cambiar de versión hay que actualizar el hash (cdnjs lo publica junto a cada archivo).
+  - Excepción conocida: el script de Google Identity Services (`accounts.google.com/gsi/client`) no admite SRI porque Google lo actualiza sin cambiar la URL; se mitiga limitando `script-src` en la CSP al dominio de Google.
 - No se agregan dependencias nuevas sin evaluar antes: origen, mantenimiento activo, y necesidad real (evitar dependencias innecesarias que amplíen la superficie de ataque).
 
 ## 7. Protección de APIs
@@ -100,11 +105,11 @@ Todo campo numérico con impacto en cálculos financieros tiene un rango validad
 Estos controles no se pueden activar desde el código; se configuran una sola vez en la interfaz web de GitHub:
 
 - **Secret scanning + Push protection**: Settings → Code security → activar "Secret scanning" y "Push protection". En repositorios públicos, GitHub activa el escaneo básico de secretos automáticamente sin costo; "Push protection" (que bloquea el `push` antes de que el secreto llegue al repo) sí requiere activarse a mano.
-- **Dependabot alerts**: Settings → Code security → activar "Dependabot alerts" y "Dependabot security updates". Ya existe `.github/dependabot.yml` en este repo listo para cuando haya algo que vigilar.
+- **Dependabot alerts**: Settings → Code security → activar "Dependabot alerts" y "Dependabot security updates". El archivo de configuración debe estar exactamente en `.github/dependabot.yml` (con punto; un `github/dependabot.yml` sin punto GitHub lo ignora). Hoy vigila el ecosistema `github-actions`, para cuando se agregue algún workflow. Chart.js se carga por CDN y Dependabot **no** lo vigila: su versión se revisa manualmente (ver sección 6).
 - **Protección de la rama principal (`main`)**: Settings → Branches → Add branch protection rule sobre `main`:
   - "Require a pull request before merging" (bloquea el push directo a `main`).
   - "Require approvals" con al menos 1 aprobación — solo tiene sentido real si en algún momento colaboras con alguien más; en un repo de un solo mantenedor, esta regla igual sirve como freno para no fusionar cambios propios sin pasar por una revisión consciente vía PR.
-  - "Require review from Code Owners" (usa el `.github/CODEOWNERS` ya incluido en este repo).
+  - "Require review from Code Owners" (usa el `.github/CODEOWNERS` incluido en este repo, que asigna todo el código al mantenedor; un `CODEOWNERS` vacío no asigna a nadie y esta regla no tendría efecto).
   - "Do not allow bypassing the above settings" para que ni siquiera el administrador salte la regla sin querer.
 - **Permisos de GitHub Actions** (aplica el día que agregues algún workflow): Settings → Actions → General → "Workflow permissions" dejarlo en **"Read repository contents permission"** (solo lectura) en vez de "Read and write", y activar "Require approval for first-time contributors" si el repo llegara a aceptar colaboradores externos.
 
@@ -136,7 +141,7 @@ Reckly usa `google.accounts.oauth2.initTokenClient()` (el "modelo de token" de G
 
 ### 9.2 Manejo de archivos (para cuando aplique)
 
-Reckly no sube, descarga, ni procesa archivos hoy (no hay `<input type="file">` en el proyecto). Si en el futuro se agrega cualquier funcionalidad de este tipo, debe cumplir obligatoriamente:
+Reckly no sube ni descarga archivos de Google Drive. La única entrada de archivos del proyecto es el `<input type="file">` de restauración de copias de seguridad, que se procesa solo en memoria y está descrito en la sección 5. Si en el futuro se agrega cualquier otra funcionalidad de este tipo, debe cumplir obligatoriamente:
 
 - Validar el tipo real del archivo por contenido (magic bytes), no solo por extensión o por el MIME que reporta el navegador.
 - Límite de tamaño máximo explícito antes de leer el archivo completo en memoria.
@@ -163,7 +168,7 @@ Verificado exhaustivamente: todas las peticiones de red del proyecto (`fetch`/`w
   - `X-Content-Type-Options: nosniff`.
   - `X-Frame-Options`.
   - `Permissions-Policy` (su soporte vía `<meta>` no es fiable entre navegadores).
-  - La directiva `frame-ancestors` dentro del CSP actual **también cae en esta categoría**: el estándar de CSP indica explícitamente que `frame-ancestors` solo se aplica cuando el CSP llega por header HTTP real, no vía `<meta>` — queda en el código como documentación de intención, pero el navegador la ignora en la práctica.
+  - La directiva `frame-ancestors` **también cae en esta categoría**: el estándar de CSP indica explícitamente que `frame-ancestors` solo se aplica cuando el CSP llega por header HTTP real, no vía `<meta>`. Por eso **no** se incluye en el CSP del `index.html` (el navegador la ignoraría y daría una falsa sensación de protección); la protección anti-clickjacking se hace en JavaScript, como se describe abajo.
 - **Mitigación de clickjacking implementada igual**: ya que la vía de headers está bloqueada, se agregó protección anti-clickjacking en JavaScript (comprobación `window.top !== window.self` que saca la página de cualquier iframe ajeno, con una salida de emergencia que oculta el contenido si ni siquiera se puede leer `window.top` por política de mismo origen).
 - **Si en algún momento se quiere el conjunto completo de headers reales**, la única solución es migrar el hosting a una plataforma que sí soporte headers personalizados manteniendo los mismos archivos estáticos (por ejemplo Cloudflare Pages o Netlify, ambos con planes gratuitos) — es un cambio de hosting, no de código, y debe decidirse explícitamente, no aplicarse de forma incremental.
 
@@ -174,7 +179,9 @@ Verificado exhaustivamente: todas las peticiones de red del proyecto (`fetch`/`w
   - `login_success` / `login_failure` — al conectar con Google Drive.
   - `logout` — al revocar el acceso desde Ajustes.
   - `quickadd_rejected` / `quickadd_success` — validación de los parámetros que llegan por la URL del Atajo (el equivalente más cercano a un "error de autorización" en una app sin backend: una cuenta o monto que no supera la lista blanca).
-  - `sync_call_failed` — cualquier llamada a la API de Google que falle.
+  - `sync_call_failed` — cualquier llamada a la API de Google que falle (ahora se detecta revisando el código HTTP de **cada** respuesta).
+  - `sheet_missing` — la hoja configurada ya no existe en Drive y se creó una nueva.
+  - `backup_exported` / `backup_imported` / `backup_import_rejected` — operaciones con copias de seguridad (solo conteos, nunca contenido).
 - **Nunca se registran**: el token de acceso, montos, descripciones, nombres de cuenta/tarjeta, ni ningún otro dato financiero — los eventos anteriores solo incluyen el tipo de evento y, cuando aplica, el mensaje de error ya sanitizado (nunca el objeto de error completo ni su `stack`).
 - No se debe agregar en el futuro ningún servicio de analítica de terceros sin: (a) que sea estrictamente necesario, (b) que se documente qué datos recoge, y (c) que se informe al usuario.
 
@@ -239,6 +246,7 @@ La capa 4 se marca siempre como **datos no confiables** (por ejemplo, encerrada 
 |---|---|---|
 | Cuentas, saldos iniciales, tarjetas, programaciones automáticas, planes de cuotas | `localStorage` del navegador, **un solo dispositivo** | **No** — la hoja de Google no los contiene |
 | Historial de movimientos | `localStorage` + hoja de Google Sheets | Parcialmente (la hoja los tiene, pero la app no los reimporta automáticamente) |
+| Movimientos aún no subidos a Sheets | Cola `finanzas-pending-sync` en `localStorage` | Se suben solos en la siguiente sincronización exitosa |
 | Token de acceso de Google | `localStorage`, expira en ~1 h | No aplica (se regenera al reconectar) |
 
 **Riesgo principal**: el almacenamiento del navegador es volátil. Puede borrarse al limpiar datos de Safari, al desinstalar el ícono de la pantalla de inicio, por políticas de limpieza automática del navegador, o al perder/cambiar de teléfono. Sin copia, la configuración es irrecuperable.
@@ -286,7 +294,8 @@ Una copia que nunca se ha probado no es una copia confiable. **Al menos una vez*
 ### 12.8 Procedimiento ante pérdida de la hoja de Google Drive
 
 - La hoja de Sheets tiene su propio historial de versiones (Archivo → Historial de versiones) y papelera de Drive (30 días) — esa es la primera vía de recuperación.
-- Si la hoja se pierde definitivamente: los datos siguen en la app (`localStorage`) mientras el dispositivo esté intacto. Basta con desconectar y volver a conectar Google Drive desde Ajustes para que la app cree una hoja nueva; el historial anterior no se reconstruye automáticamente, pero la operación de la app continúa sin pérdida de datos locales.
+- Si la hoja se pierde definitivamente: los datos siguen en la app (`localStorage`) mientras el dispositivo esté intacto. En la siguiente sincronización Google responde "no encontrado" y la app **crea automáticamente una hoja nueva** (evento `sheet_missing`) y sube los movimientos que estaban pendientes; el historial anterior no se reconstruye automáticamente, pero la operación de la app continúa sin pérdida de datos locales.
+- "Desconectar Google Drive" revoca el token y **pausa** la sincronización, pero recuerda la hoja: al volver a conectar se sigue escribiendo en la misma hoja, y los movimientos hechos mientras estaba desconectada se suben en ese momento.
 
 ### 12.9 Procedimiento ante pérdida del repositorio de GitHub
 
