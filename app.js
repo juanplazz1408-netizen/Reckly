@@ -2849,159 +2849,316 @@ showToast(r.mensaje);
     return s;
   }
 
-  // ---------- Formato visual de la hoja ----------
-  const XL_NAVY = {red:0.0824, green:0.1333, blue:0.2196};   // --ink
-  const XL_MINT = {red:0.0824, green:0.6039, blue:0.5020};   // --mint-deep
-  const XL_MINT_SOFT = {red:0.851, green:0.961, blue:0.925}; // --up-soft / --mint-soft
-  const XL_WHITE = {red:1, green:1, blue:1};
-  const XL_LINE = {red:0.878, green:0.898, blue:0.941}; // gris azulado suave, igual al --line de la app
+  // ---------- Diseño de la hoja de Google (tonos claros, colores de Reckly) ----------
+  // Paleta clara basada en la app: menta para ingresos, coral suave para egresos, azul
+  // grisáceo para lo neutro, fondos casi blancos y texto tinta. Sin bordes pesados:
+  // filas con bandas suaves, encabezados claros y líneas finas, como un panel moderno.
+  const xlRgb = hex => ({red: parseInt(hex.slice(1,3),16)/255, green: parseInt(hex.slice(3,5),16)/255, blue: parseInt(hex.slice(5,7),16)/255});
+  const XL = {
+    tinta: xlRgb('#152238'), tintaSuave: xlRgb('#3C4A63'), gris: xlRgb('#7A8699'),
+    linea: xlRgb('#E4E8F0'), blanco: xlRgb('#FFFFFF'), banda: xlRgb('#F7FAFC'),
+    encabezado: xlRgb('#EAF6F1'), encabezadoTexto: xlRgb('#0E6E5C'),
+    menta: xlRgb('#159A80'), mentaViva: xlRgb('#2DD4A7'), mentaClara: xlRgb('#E6F7F1'), mentaTexto: xlRgb('#0E6E5C'),
+    coral: xlRgb('#E0786F'), rojo: xlRgb('#C1443C'), rojoClaro: xlRgb('#FDEEEC'), rojoTexto: xlRgb('#A8352E'),
+    azulClaro: xlRgb('#EEF3FA'), azulTexto: xlRgb('#2B4A7A'), azulTab: xlRgb('#8FB3E0'),
+    lilaClaro: xlRgb('#F3F0FD'), lilaTexto: xlRgb('#5B45A8'), grisTab: xlRgb('#C9D1DC')
+  };
+  const XL_FUENTE = 'Roboto';
+  const XL_MONEDA = '"$ "#,##0;"-$ "#,##0';
+  const XL_FECHA_HORA = 'dd mmm yyyy  hh:mm';
 
   async function sheetsBatchUpdate(token, sheetId, requests){
     if(!requests.length) return;
     await sheetsFetch(token, `${SHEETS_API}/${sheetId}:batchUpdate`, {method:'POST', body: JSON.stringify({requests})});
   }
 
+  // Formato de celda a partir de opciones simples (los campos sin valor no se envían).
+  function xlFmt(o){
+    const f = {
+      textFormat: { fontFamily: XL_FUENTE, fontSize: o.size || 10, bold: !!o.bold, italic: !!o.italic, foregroundColorStyle: { rgbColor: o.color || XL.tintaSuave } },
+      horizontalAlignment: o.align || 'LEFT',
+      verticalAlignment: 'MIDDLE',
+      wrapStrategy: o.wrap || 'OVERFLOW_CELL',
+      padding: { left: 8, right: 8, top: 2, bottom: 2 }
+    };
+    if(o.bg) f.backgroundColorStyle = { rgbColor: o.bg };
+    if(o.num) f.numberFormat = { type: o.numType || 'NUMBER', pattern: o.num };
+    return f;
+  }
+  const XL_CAMPOS_FMT = 'userEnteredFormat(backgroundColorStyle,textFormat,horizontalAlignment,verticalAlignment,wrapStrategy,padding,numberFormat)';
+  function xlRango(gid, r0, r1, c0, c1){
+    const g = { sheetId: gid };
+    if(r0 !== null && r0 !== undefined) g.startRowIndex = r0;
+    if(r1 !== null && r1 !== undefined) g.endRowIndex = r1;
+    if(c0 !== null && c0 !== undefined) g.startColumnIndex = c0;
+    if(c1 !== null && c1 !== undefined) g.endColumnIndex = c1;
+    return g;
+  }
+  function xlFormato(rango, o){
+    return { repeatCell: { range: rango, cell: { userEnteredFormat: xlFmt(o) }, fields: XL_CAMPOS_FMT } };
+  }
+  // Una celda con valor (texto, número o fórmula) y su formato.
+  function xlCelda(gid, r, c, valor, o){
+    const v = typeof valor === 'number' ? { numberValue: valor }
+      : (String(valor).charAt(0) === '=' ? { formulaValue: String(valor) } : { stringValue: String(valor) });
+    return { updateCells: {
+      start: { sheetId: gid, rowIndex: r, columnIndex: c },
+      rows: [{ values: [{ userEnteredValue: v, userEnteredFormat: xlFmt(o || {}) }] }],
+      fields: 'userEnteredValue,' + XL_CAMPOS_FMT
+    }};
+  }
+  function xlUnir(gid, r0, r1, c0, c1){ return { mergeCells: { range: xlRango(gid, r0, r1, c0, c1), mergeType: 'MERGE_ALL' } }; }
+  function xlColWidth(gridId, startIndex, endIndex, pixelSize){
+    return { updateDimensionProperties: { range: {sheetId:gridId, dimension:'COLUMNS', startIndex, endIndex}, properties: {pixelSize}, fields: 'pixelSize' } };
+  }
+  function xlRowHeight(gridId, startIndex, endIndex, pixelSize){
+    return { updateDimensionProperties: { range: {sheetId:gridId, dimension:'ROWS', startIndex, endIndex}, properties: {pixelSize}, fields: 'pixelSize' } };
+  }
+  function xlReglaColor(rango, formula, o){
+    const format = { textFormat: { foregroundColorStyle: { rgbColor: o.color }, bold: !!o.bold } };
+    if(o.bg) format.backgroundColorStyle = { rgbColor: o.bg };
+    return { addConditionalFormatRule: { index: 0, rule: { ranges: [rango], booleanRule: {
+      condition: { type: 'CUSTOM_FORMULA', values: [{ userEnteredValue: formula }] }, format
+    }}}};
+  }
+  function xlReglaNumero(rango, tipo, valor, color){
+    return { addConditionalFormatRule: { index: 0, rule: { ranges: [rango], booleanRule: {
+      condition: { type: tipo, values: [{ userEnteredValue: String(valor) }] },
+      format: { textFormat: { foregroundColorStyle: { rgbColor: color } } }
+    }}}};
+  }
+
+  // Encabezado claro: fondo menta muy suave, texto menta oscuro, línea menta debajo.
   function xlHeaderRequest(gridId, endColumnIndex){
     return { repeatCell: {
-      range: {sheetId:gridId, startRowIndex:0, endRowIndex:1, startColumnIndex:0, endColumnIndex},
-      cell: { userEnteredFormat: {
-        backgroundColor: XL_NAVY,
-        textFormat: {foregroundColor: XL_WHITE, bold:true, fontSize:11, fontFamily:'Roboto'},
-        horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
-        borders: { bottom: { style:'SOLID_THICK', color: XL_MINT } }
-      }},
-      fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment,borders)'
+      range: xlRango(gridId, 0, 1, 0, endColumnIndex),
+      cell: { userEnteredFormat: Object.assign(xlFmt({ bg: XL.encabezado, color: XL.encabezadoTexto, bold: true, size: 10, align: 'CENTER', wrap: 'CLIP' }),
+        { borders: { bottom: { style: 'SOLID_MEDIUM', colorStyle: { rgbColor: XL.menta } } } }) },
+      fields: XL_CAMPOS_FMT.replace(')', ',borders)')
     }};
   }
   function xlBodyFontRequest(gridId, endColumnIndex){
-    return { repeatCell: {
-      range: {sheetId:gridId, startRowIndex:1, startColumnIndex:0, endColumnIndex},
-      cell: { userEnteredFormat: { textFormat: {fontFamily:'Roboto', fontSize:10}, verticalAlignment:'MIDDLE' } },
-      fields: 'userEnteredFormat(textFormat,verticalAlignment)'
-    }};
+    return xlFormato(xlRango(gridId, 1, null, 0, endColumnIndex), { size: 10, color: XL.tintaSuave });
   }
   function xlCurrencyRequest(gridId, startColumnIndex, endColumnIndex){
-    return { repeatCell: {
-      range: {sheetId:gridId, startRowIndex:1, startColumnIndex, endColumnIndex},
-      cell: { userEnteredFormat: { numberFormat: {type:'CURRENCY', pattern:'$#,##0'}, horizontalAlignment:'RIGHT' } },
-      fields: 'userEnteredFormat.numberFormat,userEnteredFormat.horizontalAlignment'
-    }};
+    return xlFormato(xlRango(gridId, 1, null, startColumnIndex, endColumnIndex), { num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', color: XL.tinta });
   }
-  function xlDateRequest(gridId, columnIndex){
-    return { repeatCell: {
-      range: {sheetId:gridId, startRowIndex:1, startColumnIndex:columnIndex, endColumnIndex:columnIndex+1},
-      cell: { userEnteredFormat: { numberFormat: {type:'DATE_TIME', pattern:'dd/mm/yyyy hh:mm'}, horizontalAlignment:'CENTER' } },
-      fields: 'userEnteredFormat.numberFormat,userEnteredFormat.horizontalAlignment'
-    }};
+  function xlBanda(gid, c1){
+    return { addBanding: { bandedRange: { range: xlRango(gid, 1, null, 0, c1),
+      rowProperties: { firstBandColorStyle: { rgbColor: XL.blanco }, secondBandColorStyle: { rgbColor: XL.banda } } } } };
   }
-  function xlColWidth(gridId, startIndex, endIndex, pixelSize){
-    return { updateDimensionProperties: {
-      range: {sheetId:gridId, dimension:'COLUMNS', startIndex, endIndex},
-      properties: {pixelSize}, fields: 'pixelSize'
-    }};
-  }
-  function xlRowHeight(gridId, startIndex, endIndex, pixelSize){
-    return { updateDimensionProperties: {
-      range: {sheetId:gridId, dimension:'ROWS', startIndex, endIndex},
-      properties: {pixelSize}, fields: 'pixelSize'
-    }};
+
+  // ----- Pestaña "Resumen": indicadores del mes, últimos 12 meses, categorías y saldo -----
+  // Todo con fórmulas sobre Movimientos y Saldos: se actualiza solo con cada sincronización.
+  // Se reconstruye completa cada vez que cambia la versión del diseño.
+  function solicitudesResumen(idR, gridSaldos){
+    const req = [];
+    const MOV = 'Movimientos!';
+    const inicioMes = '(EOMONTH(TODAY(),-1)+1)';
+    const sumMes = tipo => `=SUMIFS(${MOV}$C:$C,${MOV}$B:$B,"${tipo}",${MOV}$A:$A,">="&${inicioMes})`;
+
+    // Rejilla: A y J son márgenes; B a I es el contenido.
+    req.push(xlColWidth(idR, 0, 1, 18), xlColWidth(idR, 1, 2, 190), xlColWidth(idR, 2, 9, 128), xlColWidth(idR, 9, 10, 18));
+    req.push(xlRowHeight(idR, 0, 70, 26), xlRowHeight(idR, 0, 1, 14), xlRowHeight(idR, 1, 2, 44), xlRowHeight(idR, 2, 3, 22));
+    req.push(xlFormato(xlRango(idR, 0, 70, 0, 10), { bg: XL.blanco }));
+
+    // Título
+    req.push(xlCelda(idR, 1, 1, 'Resumen financiero', { size: 20, bold: true, color: XL.tinta }));
+    req.push(xlUnir(idR, 1, 2, 1, 9));
+    req.push(xlCelda(idR, 2, 1, 'Reckly · se actualiza solo cada vez que la app sincroniza · valores en pesos', { size: 10, color: XL.gris, italic: true }));
+    req.push(xlUnir(idR, 2, 3, 1, 9));
+
+    // Tarjetas de indicadores (filas 5 a 7)
+    const tarjetas = [
+      { titulo: 'SALDO TOTAL', valor: '=IFERROR(INDEX(Saldos!B:B,COUNTA(Saldos!A:A)),0)', color: XL.azulTexto, bg: XL.azulClaro,
+        nota: '=IFERROR("Actualizado "&TEXT(INDEX(Saldos!A:A,COUNTA(Saldos!A:A)),"dd/mm/yyyy hh:mm"),"Sin datos todavía")' },
+      { titulo: 'INGRESOS DEL MES', valor: sumMes('Ingreso'), color: XL.mentaTexto, bg: XL.mentaClara, nota: '="Desde el 1 de "&TEXT(TODAY(),"mmmm")' },
+      { titulo: 'EGRESOS DEL MES', valor: sumMes('Egreso'), color: XL.rojoTexto, bg: XL.rojoClaro, nota: '="Desde el 1 de "&TEXT(TODAY(),"mmmm")' },
+      { titulo: 'BALANCE DEL MES', valor: '=D6-F6', color: XL.lilaTexto, bg: XL.lilaClaro, nota: 'Ingresos menos egresos' }
+    ];
+    req.push(xlRowHeight(idR, 3, 4, 12), xlRowHeight(idR, 4, 5, 28), xlRowHeight(idR, 5, 6, 46), xlRowHeight(idR, 6, 7, 26));
+    tarjetas.forEach((t, i)=>{
+      const c = 1 + i*2;
+      req.push(xlFormato(xlRango(idR, 4, 7, c, c+2), { bg: t.bg }));
+      req.push(xlCelda(idR, 4, c, t.titulo, { bg: t.bg, size: 9, bold: true, color: XL.gris }));
+      req.push(xlCelda(idR, 5, c, t.valor, { bg: t.bg, size: 20, bold: true, color: t.color, num: XL_MONEDA, numType: 'CURRENCY' }));
+      req.push(xlCelda(idR, 6, c, t.nota, { bg: t.bg, size: 9, color: XL.gris }));
+      [4, 5, 6].forEach(r=> req.push(xlUnir(idR, r, r+1, c, c+2)));
+      // Separación blanca entre tarjetas.
+      req.push({ updateBorders: { range: xlRango(idR, 4, 7, c, c+2),
+        left: { style: 'SOLID_THICK', colorStyle: { rgbColor: XL.blanco } }, right: { style: 'SOLID_THICK', colorStyle: { rgbColor: XL.blanco } },
+        top: { style: 'SOLID', colorStyle: { rgbColor: t.bg } }, bottom: { style: 'SOLID', colorStyle: { rgbColor: t.bg } } } });
+    });
+    req.push(xlReglaNumero(xlRango(idR, 5, 6, 7, 9), 'NUMBER_LESS', 0, XL.rojo));
+
+    // Sección: últimos 12 meses (tabla B10:E22 + gráfica de columnas a la derecha)
+    const tituloSeccion = (r, texto)=>{
+      req.push(xlRowHeight(idR, r, r+1, 34));
+      req.push(xlCelda(idR, r, 1, texto, { size: 13, bold: true, color: XL.tinta }));
+      req.push({ updateBorders: { range: xlRango(idR, r, r+1, 1, 9), bottom: { style: 'SOLID', colorStyle: { rgbColor: XL.linea } } } });
+    };
+    const encabezadoTabla = (r, c0, textos)=>{
+      textos.forEach((tx, i)=> req.push(xlCelda(idR, r, c0+i, tx, { bg: XL.encabezado, bold: true, size: 9.5, color: XL.encabezadoTexto, align: i === 0 ? 'LEFT' : 'RIGHT' })));
+      req.push({ updateBorders: { range: xlRango(idR, r, r+1, c0, c0+textos.length), bottom: { style: 'SOLID_MEDIUM', colorStyle: { rgbColor: XL.menta } } } });
+    };
+    tituloSeccion(8, 'Ingresos y egresos · últimos 12 meses');
+    encabezadoTabla(9, 1, ['Mes', 'Ingresos', 'Egresos', 'Balance']);
+    for(let k = 0; k < 12; k++){
+      const r = 10 + k, fila = r + 1, atras = 11 - k;
+      const bg = k % 2 ? XL.banda : XL.blanco;
+      const rangoMes = `${MOV}$A:$A,">="&$B${fila},${MOV}$A:$A,"<"&EDATE($B${fila},1)`;
+      req.push(xlCelda(idR, r, 1, `=EOMONTH(TODAY(),${-atras - 1})+1`, { bg, num: 'mmmm yyyy', numType: 'DATE', color: XL.tinta }));
+      req.push(xlCelda(idR, r, 2, `=SUMIFS(${MOV}$C:$C,${MOV}$B:$B,"Ingreso",${rangoMes})`, { bg, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', color: XL.mentaTexto }));
+      req.push(xlCelda(idR, r, 3, `=SUMIFS(${MOV}$C:$C,${MOV}$B:$B,"Egreso",${rangoMes})`, { bg, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', color: XL.rojoTexto }));
+      req.push(xlCelda(idR, r, 4, `=C${fila}-D${fila}`, { bg, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', bold: true, color: XL.tinta }));
+    }
+    req.push(xlReglaNumero(xlRango(idR, 10, 22, 4, 5), 'NUMBER_LESS', 0, XL.rojo));
+    req.push(xlReglaNumero(xlRango(idR, 10, 22, 4, 5), 'NUMBER_GREATER', 0, XL.menta));
+    // Fila de totales del año
+    req.push(xlCelda(idR, 22, 1, 'Total 12 meses', { bold: true, color: XL.tinta, bg: XL.azulClaro }));
+    ['C', 'D', 'E'].forEach((col, i)=> req.push(xlCelda(idR, 22, 2+i, `=SUM(${col}11:${col}22)`, { bold: true, bg: XL.azulClaro, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', color: XL.tinta })));
+
+    // Sección: egresos por categoría del mes (tabla B26:D43 + gráfica de dona)
+    tituloSeccion(24, 'Egresos por categoría · este mes');
+    encabezadoTabla(25, 1, ['Categoría', 'Monto', '% del total']);
+    const categorias = CATEGORIAS_EGRESO.map(c=>c.v).concat(['Sin categoría']);
+    categorias.forEach((cat, k)=>{
+      const r = 26 + k, fila = r + 1;
+      const bg = k % 2 ? XL.banda : XL.blanco;
+      const criterio = cat === 'Sin categoría' ? '""' : `$B${fila}`;
+      req.push(xlCelda(idR, r, 1, cat, { bg, color: XL.tinta }));
+      req.push(xlCelda(idR, r, 2, `=SUMIFS(${MOV}$C:$C,${MOV}$B:$B,"Egreso",${MOV}$F:$F,${criterio},${MOV}$A:$A,">="&${inicioMes})`,
+        { bg, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', color: XL.tinta }));
+      req.push(xlCelda(idR, r, 3, `=IFERROR(C${fila}/SUM($C$27:$C$${26 + categorias.length}),0)`, { bg, num: '0%', numType: 'PERCENT', align: 'RIGHT', color: XL.gris }));
+    });
+    const finCat = 26 + categorias.length;
+    // Las categorías sin gastos se ven en gris tenue.
+    req.push(xlReglaColor(xlRango(idR, 26, finCat, 1, 4), `=$C27=0`, { color: xlRgb('#B8C0CC') }));
+
+    // Sección: evolución del saldo total (gráfica de línea a lo ancho)
+    tituloSeccion(finCat + 2, 'Evolución del saldo total');
+
+    // Gráficas
+    const fuente = (r0, r1, c0, c1, gid)=>({ sourceRange: { sources: [xlRango(gid === undefined ? idR : gid, r0, r1, c0, c1)] } });
+    const tituloGraf = { fontFamily: XL_FUENTE, fontSize: 12, bold: true, foregroundColorStyle: { rgbColor: XL.tinta } };
+    const posicion = (r, c, w, h)=>({ overlayPosition: { anchorCell: { sheetId: idR, rowIndex: r, columnIndex: c }, offsetXPixels: 10, offsetYPixels: 4, widthPixels: w, heightPixels: h } });
+    req.push({ addChart: { chart: {
+      spec: { title: 'Ingresos y egresos por mes', titleTextFormat: tituloGraf, fontName: XL_FUENTE, backgroundColorStyle: { rgbColor: XL.blanco },
+        basicChart: { chartType: 'COLUMN', legendPosition: 'BOTTOM_LEGEND', headerCount: 1,
+          domains: [{ domain: fuente(9, 22, 1, 2) }],
+          series: [
+            { series: fuente(9, 22, 2, 3), targetAxis: 'LEFT_AXIS', colorStyle: { rgbColor: XL.mentaViva } },
+            { series: fuente(9, 22, 3, 4), targetAxis: 'LEFT_AXIS', colorStyle: { rgbColor: XL.coral } }
+          ] } },
+      position: posicion(9, 5, 500, 340) } } });
+    req.push({ addChart: { chart: {
+      spec: { title: 'Egresos por categoría', titleTextFormat: tituloGraf, fontName: XL_FUENTE, backgroundColorStyle: { rgbColor: XL.blanco },
+        pieChart: { legendPosition: 'RIGHT_LEGEND', pieHole: 0.55, domain: fuente(26, finCat, 1, 2), series: fuente(26, finCat, 2, 3) } },
+      position: posicion(25, 5, 500, 440) } } });
+    req.push({ addChart: { chart: {
+      spec: { title: 'Saldo total disponible', titleTextFormat: tituloGraf, fontName: XL_FUENTE, backgroundColorStyle: { rgbColor: XL.blanco },
+        basicChart: { chartType: 'AREA', legendPosition: 'NO_LEGEND', headerCount: 1,
+          domains: [{ domain: fuente(0, null, 0, 1, gridSaldos) }],
+          series: [{ series: fuente(0, null, 1, 2, gridSaldos), targetAxis: 'LEFT_AXIS', colorStyle: { rgbColor: XL.menta } }] } },
+      position: posicion(finCat + 3, 1, 1060, 320) } } });
+
+    // Aviso (no bloquea) si alguien intenta editar a mano: la pestaña la genera Reckly.
+    req.push({ addProtectedRange: { protectedRange: { range: { sheetId: idR }, warningOnly: true, description: 'Generado por Reckly: se reconstruye solo' } } });
+    return req;
   }
 
   async function aplicarFormatoHoja(token, spreadsheetId, gridMov, gridSaldos){
-    // Antes de agregar bandas y reglas de color se borran las que ya existan: Google
-    // rechaza "addBanding" sobre un rango que ya tiene bandas, y como el lote es
-    // atómico, fallaba todo el formato y se reintentaba en cada sincronización.
-    const info = await sheetsFetch(token, `${SHEETS_API}/${spreadsheetId}?fields=sheets(properties(sheetId),bandedRanges(bandedRangeId),conditionalFormats(ranges))`);
+    const info = await sheetsFetch(token, `${SHEETS_API}/${spreadsheetId}?fields=sheets(properties(sheetId,title,gridProperties(columnCount)),bandedRanges(bandedRangeId),conditionalFormats(ranges),basicFilter)`);
+    const hojas = info.sheets || [];
+    const colsSaldos = Math.max(12, maxColumnIndex() + 1);
+
+    // 1) Movimientos y Saldos. Primero se borran bandas y reglas anteriores: Google
+    //    rechaza "addBanding" sobre un rango que ya tiene bandas, y el lote es atómico.
     const limpiar = [];
-    (info.sheets || []).forEach(s=>{
+    hojas.forEach(s=>{
       const gid = s.properties && s.properties.sheetId;
       if(gid !== gridMov && gid !== gridSaldos) return;
       (s.bandedRanges || []).forEach(b=> limpiar.push({ deleteBanding: { bandedRangeId: b.bandedRangeId } }));
-      if(gid === gridMov){
-        for(let i = (s.conditionalFormats || []).length - 1; i >= 0; i--){
-          limpiar.push({ deleteConditionalFormatRule: { sheetId: gid, index: i } });
-        }
-      }
+      for(let i = (s.conditionalFormats || []).length - 1; i >= 0; i--) limpiar.push({ deleteConditionalFormatRule: { sheetId: gid, index: i } });
     });
-    const requests = limpiar.concat([
-      // Idioma/formato regional: evita ambigüedad en fechas (DD/MM vs MM/DD) sin importar la cuenta de Google usada.
-      { updateSpreadsheetProperties: { properties: { locale:'es_CO' }, fields:'locale' } },
+    const esEgreso = '=OR($B2="Egreso",$B2="Compra")';
+    const esIngreso = '=OR($B2="Ingreso",$B2="Pago")';
+    const base = limpiar.concat([
+      // Idioma/formato regional: fechas DD/MM y nombres de meses en español.
+      { updateSpreadsheetProperties: { properties: { locale: 'es_CO' }, fields: 'locale' } },
 
-      { updateSheetProperties: { properties: { sheetId: gridMov, gridProperties:{frozenRowCount:1}, tabColor: XL_MINT }, fields: 'gridProperties.frozenRowCount,tabColor' } },
-      { updateSheetProperties: { properties: { sheetId: gridSaldos, gridProperties:{frozenRowCount:1, frozenColumnCount:1}, tabColor: XL_NAVY }, fields: 'gridProperties.frozenRowCount,gridProperties.frozenColumnCount,tabColor' } },
-
+      // Movimientos
+      { updateSheetProperties: { properties: { sheetId: gridMov, index: 1, gridProperties: { frozenRowCount: 1, hideGridlines: true }, tabColorStyle: { rgbColor: XL.mentaViva } },
+        fields: 'index,gridProperties.frozenRowCount,gridProperties.hideGridlines,tabColorStyle' } },
       xlHeaderRequest(gridMov, 6),
-      xlHeaderRequest(gridSaldos, 12),
       xlBodyFontRequest(gridMov, 6),
-      xlBodyFontRequest(gridSaldos, 12),
-
-      xlRowHeight(gridMov, 0, 1, 30),
-      xlRowHeight(gridSaldos, 0, 1, 30),
-      xlRowHeight(gridMov, 1, 1000, 24),
-      xlRowHeight(gridSaldos, 1, 1000, 24),
-
-      { addBanding: { bandedRange: { range:{sheetId:gridMov, startRowIndex:1, startColumnIndex:0, endColumnIndex:6},
-          rowProperties: { firstBandColor:XL_WHITE, secondBandColor:XL_MINT_SOFT } } } },
-      { addBanding: { bandedRange: { range:{sheetId:gridSaldos, startRowIndex:1, startColumnIndex:0, endColumnIndex:12},
-          rowProperties: { firstBandColor:XL_WHITE, secondBandColor:XL_MINT_SOFT } } } },
-
+      xlRowHeight(gridMov, 0, 1, 36),
+      xlRowHeight(gridMov, 1, 1000, 28),
+      xlBanda(gridMov, 6),
+      xlFormato(xlRango(gridMov, 1, null, 0, 1), { num: XL_FECHA_HORA, numType: 'DATE_TIME', align: 'LEFT', color: XL.gris }),
+      xlFormato(xlRango(gridMov, 1, null, 1, 2), { align: 'CENTER', bold: true, size: 9.5, color: XL.tintaSuave }),
       xlCurrencyRequest(gridMov, 2, 3),
-      xlCurrencyRequest(gridSaldos, 1, 12),
-      xlDateRequest(gridMov, 0),
-      xlDateRequest(gridSaldos, 0),
+      xlFormato(xlRango(gridMov, 1, null, 3, 4), { color: XL.tinta, bold: true }),
+      xlFormato(xlRango(gridMov, 1, null, 4, 5), { color: XL.tintaSuave, wrap: 'WRAP' }),
+      xlFormato(xlRango(gridMov, 1, null, 5, 6), { color: XL.gris }),
+      // Tipo como "etiqueta" de color y monto en verde o coral según el tipo.
+      xlReglaColor(xlRango(gridMov, 1, null, 1, 2), esEgreso, { color: XL.rojoTexto, bg: XL.rojoClaro, bold: true }),
+      xlReglaColor(xlRango(gridMov, 1, null, 1, 2), esIngreso, { color: XL.mentaTexto, bg: XL.mentaClara, bold: true }),
+      xlReglaColor(xlRango(gridMov, 1, null, 2, 3), esEgreso, { color: XL.rojo, bold: true }),
+      xlReglaColor(xlRango(gridMov, 1, null, 2, 3), esIngreso, { color: XL.menta, bold: true }),
+      xlColWidth(gridMov, 0, 1, 165), xlColWidth(gridMov, 1, 2, 100), xlColWidth(gridMov, 2, 3, 130),
+      xlColWidth(gridMov, 3, 4, 180), xlColWidth(gridMov, 4, 5, 320), xlColWidth(gridMov, 5, 6, 200),
+      // Filtros en el encabezado para buscar por tipo, cuenta o categoría.
+      { setBasicFilter: { filter: { range: xlRango(gridMov, 0, null, 0, 6) } } },
 
-      // Bordes finos en toda la zona de datos, para un acabado de tabla más prolijo.
-      { updateBorders: {
-          range: {sheetId:gridMov, startRowIndex:0, endRowIndex:1000, startColumnIndex:0, endColumnIndex:6},
-          top:{style:'SOLID', color:XL_LINE}, bottom:{style:'SOLID', color:XL_LINE},
-          left:{style:'SOLID', color:XL_LINE}, right:{style:'SOLID', color:XL_LINE},
-          innerHorizontal:{style:'SOLID', color:XL_LINE}, innerVertical:{style:'SOLID', color:XL_LINE}
-      }},
-      { updateBorders: {
-          range: {sheetId:gridSaldos, startRowIndex:0, endRowIndex:1000, startColumnIndex:0, endColumnIndex:12},
-          top:{style:'SOLID', color:XL_LINE}, bottom:{style:'SOLID', color:XL_LINE},
-          left:{style:'SOLID', color:XL_LINE}, right:{style:'SOLID', color:XL_LINE},
-          innerHorizontal:{style:'SOLID', color:XL_LINE}, innerVertical:{style:'SOLID', color:XL_LINE}
-      }},
-
-      // Columna "Total disponible" resaltada: es el dato más importante de la hoja Saldos.
-      { repeatCell: {
-          range: {sheetId:gridSaldos, startRowIndex:1, startColumnIndex:1, endColumnIndex:2},
-          cell: { userEnteredFormat: { textFormat:{bold:true, fontFamily:'Roboto', fontSize:10.5}, backgroundColor: XL_MINT_SOFT } },
-          fields: 'userEnteredFormat(textFormat,backgroundColor)'
-      }},
-      // Descripción con ajuste de texto para que no se vea cortada.
-      { repeatCell: {
-          range: {sheetId:gridMov, startRowIndex:1, startColumnIndex:4, endColumnIndex:5},
-          cell: { userEnteredFormat: { wrapStrategy:'WRAP' } },
-          fields: 'userEnteredFormat.wrapStrategy'
-      }},
-
-      xlColWidth(gridMov, 0, 1, 140),
-      xlColWidth(gridMov, 1, 2, 90),
-      xlColWidth(gridMov, 2, 3, 120),
-      xlColWidth(gridMov, 3, 4, 160),
-      xlColWidth(gridMov, 4, 5, 260),
-      xlColWidth(gridMov, 5, 6, 170),
-      xlColWidth(gridSaldos, 0, 1, 140),
-      xlColWidth(gridSaldos, 1, 2, 140),
-
-      { addConditionalFormatRule: { index:0, rule: {
-          ranges:[{sheetId:gridMov, startRowIndex:1, startColumnIndex:0, endColumnIndex:6}],
-          booleanRule: {
-            condition: { type:'CUSTOM_FORMULA', values:[{userEnteredValue:'=OR($B2="Egreso",$B2="Compra")'}] },
-            format: { backgroundColor: {red:0.984,green:0.902,blue:0.894} }
-          }
-        }}},
-      { addConditionalFormatRule: { index:0, rule: {
-          ranges:[{sheetId:gridMov, startRowIndex:1, startColumnIndex:0, endColumnIndex:6}],
-          booleanRule: {
-            condition: { type:'CUSTOM_FORMULA', values:[{userEnteredValue:'=OR($B2="Ingreso",$B2="Pago")'}] },
-            format: { backgroundColor: XL_MINT_SOFT }
-          }
-        }}}
+      // Saldos
+      { updateSheetProperties: { properties: { sheetId: gridSaldos, index: 2, gridProperties: { frozenRowCount: 1, frozenColumnCount: 2, hideGridlines: true }, tabColorStyle: { rgbColor: XL.azulTab } },
+        fields: 'index,gridProperties.frozenRowCount,gridProperties.frozenColumnCount,gridProperties.hideGridlines,tabColorStyle' } },
+      xlHeaderRequest(gridSaldos, colsSaldos),
+      xlBodyFontRequest(gridSaldos, colsSaldos),
+      xlRowHeight(gridSaldos, 0, 1, 36),
+      xlRowHeight(gridSaldos, 1, 1000, 28),
+      xlBanda(gridSaldos, colsSaldos),
+      xlFormato(xlRango(gridSaldos, 1, null, 0, 1), { num: XL_FECHA_HORA, numType: 'DATE_TIME', align: 'LEFT', color: XL.gris }),
+      xlCurrencyRequest(gridSaldos, 1, colsSaldos),
+      // "Total disponible" destacado: es el dato más importante.
+      xlFormato(xlRango(gridSaldos, 1, null, 1, 2), { num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', bold: true, color: XL.mentaTexto, bg: XL.mentaClara }),
+      { updateBorders: { range: xlRango(gridSaldos, 0, 1000, 1, 2), right: { style: 'SOLID', colorStyle: { rgbColor: XL.linea } } } },
+      xlReglaNumero(xlRango(gridSaldos, 1, null, 1, colsSaldos), 'NUMBER_LESS', 0, XL.rojo),
+      xlColWidth(gridSaldos, 0, 1, 165), xlColWidth(gridSaldos, 1, 2, 160), xlColWidth(gridSaldos, 2, colsSaldos, 140)
     ]);
-    await sheetsBatchUpdate(token, spreadsheetId, requests);
+    // Bandeja del Atajo (si existe): discreta, al final.
+    const bandeja = hojas.find(s=>s.properties && s.properties.title === 'Bandeja');
+    if(bandeja){
+      const gb = bandeja.properties.sheetId;
+      base.push({ updateSheetProperties: { properties: { sheetId: gb, gridProperties: { frozenRowCount: 1 }, tabColorStyle: { rgbColor: XL.grisTab } },
+        fields: 'gridProperties.frozenRowCount,tabColorStyle' } });
+      base.push(xlHeaderRequest(gb, 6), xlBodyFontRequest(gb, 6));
+    }
+    await sheetsBatchUpdate(token, spreadsheetId, base);
+
+    // 2) Pestaña Resumen (se borra y se crea de nuevo, primera de la izquierda).
+    try{
+      const usados = new Set(hojas.map(s=>s.properties && s.properties.sheetId));
+      let idR;
+      do{ idR = 100000 + Math.floor(Math.random() * 800000000); }while(usados.has(idR));
+      const previo = hojas.find(s=>s.properties && s.properties.title === 'Resumen');
+      const reqR = [];
+      if(previo) reqR.push({ deleteSheet: { sheetId: previo.properties.sheetId } });
+      reqR.push({ addSheet: { properties: { sheetId: idR, title: 'Resumen', index: 0,
+        gridProperties: { rowCount: 70, columnCount: 10, hideGridlines: true }, tabColorStyle: { rgbColor: XL.menta } } } });
+      await sheetsBatchUpdate(token, spreadsheetId, reqR.concat(solicitudesResumen(idR, gridSaldos)));
+    }catch(e){ logSecurityEvent('sync_call_failed', 'Pestaña Resumen: ' + errorTexto(e)); }
+
+    // 3) Tema de la hoja (fuente y colores de acento de Reckly). Cosmético y opcional.
+    try{
+      const par = (tipo, hex)=>({ colorType: tipo, color: { rgbColor: xlRgb(hex) } });
+      await sheetsBatchUpdate(token, spreadsheetId, [{ updateSpreadsheetProperties: { properties: { spreadsheetTheme: {
+        primaryFontFamily: XL_FUENTE,
+        themeColors: [ par('TEXT', '#152238'), par('BACKGROUND', '#FFFFFF'), par('ACCENT1', '#2DD4A7'), par('ACCENT2', '#E0786F'),
+          par('ACCENT3', '#8FB3E0'), par('ACCENT4', '#F5B971'), par('ACCENT5', '#B7A6F2'), par('ACCENT6', '#F49AC1'), par('LINK', '#159A80') ]
+      } }, fields: 'spreadsheetTheme' } }]);
+    }catch(e){ /* el tema es opcional */ }
   }
 
   async function obtenerGridIds(token, spreadsheetId){
@@ -3013,8 +3170,8 @@ showToast(r.mensaje);
     return { gridMov: mov.properties.sheetId, gridSaldos: sal.properties.sheetId };
   }
 
-  const ESTILO_HOJA_VERSION = 5;
-  const ENCABEZADO_MOV = ['Fecha','Tipo','Cantidad','Cuenta','Descripción','Categoría'];
+  const ESTILO_HOJA_VERSION = 6;
+  const ENCABEZADO_MOV = ['Fecha','Tipo','Monto','Cuenta','Descripción','Categoría'];
 
   function olvidarHoja(){
     settings.sheetId = '';
@@ -3112,6 +3269,9 @@ showToast(r.mensaje);
       method:'PUT', body: JSON.stringify({values:[header]})
     });
     settings.saldosHeaderDirty = false;
+    // Con más de 10 cuentas, Saldos crece a la derecha: se vuelve a aplicar el diseño
+    // completo en la próxima sesión para que las columnas nuevas tengan bandas y formato.
+    if(maxIndex + 1 > 12) settings.estiloVersion = undefined;
     saveSettingsLS();
     if(Number.isInteger(settings.gridSaldos)){
       try{
