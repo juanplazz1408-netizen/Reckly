@@ -51,14 +51,31 @@
   header.top .brand{display:flex; align-items:center; gap:8px;}
   header.top .brand-badge{width:28px; height:28px; border-radius:8px; background:var(--ink); display:flex; align-items:center; justify-content:center; font-size:13px; color:var(--mint); font-weight:800; flex-shrink:0;}
   header.top h1{font-size:16px; font-weight:800; letter-spacing:-.01em; color:var(--ink); margin:0;}
+  /* Botones del encabezado: iconos de línea propios (SVG), mismo trazo y tamaño en
+     cualquier teléfono, color tinta suave, sombra muy leve y respuesta táctil. */
   .icon-btn{
-    width:34px; height:34px; border-radius:10px; border:1px solid var(--line); background:var(--card);
-    display:flex; align-items:center; justify-content:center; font-size:15px; cursor:pointer; flex-shrink:0;
-    box-shadow:0 1px 2px rgba(21,34,56,.04);
+    position:relative; width:40px; height:40px; padding:0; border-radius:13px;
+    border:1px solid rgba(21,34,56,.07); background:var(--card); color:var(--ink-soft);
+    display:flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0;
+    box-shadow:0 1px 2px rgba(21,34,56,.05), 0 6px 14px -8px rgba(21,34,56,.18);
+    transition:transform .12s ease, background-color .15s ease, color .15s ease, border-color .15s ease, box-shadow .15s ease;
   }
-  .icon-btn:active{background:var(--line);}
-  .tc-dot{position:absolute; top:5px; right:5px; width:7px; height:7px; border-radius:50%; background:var(--mint-deep); border:1.5px solid var(--card);}
-  .hdr-actions{display:flex; gap:6px;}
+  .icon-btn svg{width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round; pointer-events:none;}
+  .icon-btn:active{transform:scale(.93); background:var(--paper); box-shadow:0 1px 2px rgba(21,34,56,.06);}
+  .icon-btn:focus-visible{outline:2px solid var(--mint-deep); outline-offset:2px;}
+  @media (hover:hover){ .icon-btn:hover{color:var(--ink); border-color:rgba(21,34,56,.14);} }
+  .icon-btn.girando svg{animation:icono-girar .7s cubic-bezier(.4,0,.2,1);}
+  @keyframes icono-girar{to{transform:rotate(360deg);}}
+  @media (prefers-reduced-motion:reduce){ .icon-btn, .icon-btn.girando svg{transition:none; animation:none;} }
+  .tc-dot{position:absolute; top:5px; right:5px; width:8px; height:8px; border-radius:50%; background:var(--mint-deep); border:2px solid var(--card); box-sizing:content-box;}
+  .hdr-actions{display:flex; gap:8px;}
+  /* Teléfonos angostos (iPhone SE, 320 px): botones un poco más pequeños para que quepan los 5. */
+  @media (max-width:370px){
+    .hdr-actions{gap:5px;}
+    .icon-btn{width:35px; height:35px; border-radius:11px;}
+    .icon-btn svg{width:17px; height:17px;}
+    header.top h1{font-size:15px;}
+  }
 
   .banner{
     background:var(--mint-soft); border:1px solid var(--mint-deep); border-radius:12px; padding:10px 12px;
@@ -269,11 +286,22 @@
       <h1>Reckly</h1>
     </div>
     <div class="hdr-actions">
-      <button class="icon-btn" id="btnRefresh" title="Actualizar">🔄</button>
-      <button class="icon-btn" id="btnTC" title="Tarjetas de crédito" style="position:relative;">💳<span class="tc-dot" id="tcDot" style="display:none;"></span></button>
-      <button class="icon-btn" id="btnSheetLink" title="Ver hoja" style="display:none;">📄</button>
-      <button class="icon-btn" id="btnLockNow" title="Bloquear ahora" style="display:none;">🔒</button>
-      <button class="icon-btn" id="btnSettings" title="Ajustes">⚙️</button>
+      <button class="icon-btn" id="btnRefresh" title="Actualizar" aria-label="Actualizar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5A8 8 0 0 0 5.6 6.8L4 8.5"/><path d="M4 3.8v4.7h4.7"/><path d="M4 12.5a8 8 0 0 0 14.4 4.7l1.6-1.7"/><path d="M20 20.2v-4.7h-4.7"/></svg>
+      </button>
+      <button class="icon-btn" id="btnTC" title="Tarjetas de crédito" aria-label="Tarjetas de crédito">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.8" y="5.2" width="18.4" height="13.6" rx="2.8"/><path d="M2.8 10h18.4"/><path d="M6.8 14.8h3.6"/></svg>
+        <span class="tc-dot" id="tcDot" style="display:none;"></span>
+      </button>
+      <button class="icon-btn" id="btnSheetLink" title="Ver hoja de Google" aria-label="Ver hoja de Google" style="display:none;">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2.8"/><path d="M4 8.6h16"/><path d="M4 14.2h16"/><path d="M10 8.6V21"/></svg>
+      </button>
+      <button class="icon-btn" id="btnLockNow" title="Bloquear ahora" aria-label="Bloquear ahora" style="display:none;">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.8" y="10.6" width="14.4" height="10.2" rx="2.6"/><path d="M8.2 10.6V7.6a3.8 3.8 0 0 1 7.6 0v3"/><path d="M12 14.6v2.2"/></svg>
+      </button>
+      <button class="icon-btn" id="btnSettings" title="Ajustes" aria-label="Ajustes">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.4a1.8 1.8 0 0 1 3.4 0l.3.9a1.8 1.8 0 0 0 2.4 1l.9-.4a1.8 1.8 0 0 1 2.4 2.4l-.4.9a1.8 1.8 0 0 0 1 2.4l.9.3a1.8 1.8 0 0 1 0 3.4l-.9.3a1.8 1.8 0 0 0-1 2.4l.4.9a1.8 1.8 0 0 1-2.4 2.4l-.9-.4a1.8 1.8 0 0 0-2.4 1l-.3.9a1.8 1.8 0 0 1-3.4 0l-.3-.9a1.8 1.8 0 0 0-2.4-1l-.9.4a1.8 1.8 0 0 1-2.4-2.4l.4-.9a1.8 1.8 0 0 0-1-2.4l-.9-.3a1.8 1.8 0 0 1 0-3.4l.9-.3a1.8 1.8 0 0 0 1-2.4l-.4-.9a1.8 1.8 0 0 1 2.4-2.4l.9.4a1.8 1.8 0 0 0 2.4-1z"/><circle cx="12" cy="12" r="3.1"/></svg>
+      </button>
     </div>
   </header>
 
@@ -404,16 +432,12 @@
       <span>⚡ Botones rápidos y widgets<small>Centro de Control, widgets y Ajustes rápidos · iPhone y Android</small></span>
       <span class="atajo-pill" id="atajoSettingsEstado">Configurar</span>
     </button>
-    <button class="guide-link atajo-link" id="btnAplicarDiseno" style="display:none;">
-      <span>🎨 Aplicar diseño a mi hoja<small>Colores, tarjetas y gráficas en tu hoja de Google</small></span>
-      <span>›</span>
-    </button>
     <button class="guide-link" id="btnExportBackup">💾 Descargar copia de seguridad <span>›</span></button>
     <button class="guide-link" id="btnImportBackup">📥 Restaurar desde copia de seguridad <span>›</span></button>
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-04</div>
+    <div style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-06</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>

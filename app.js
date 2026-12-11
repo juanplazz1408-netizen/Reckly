@@ -558,7 +558,7 @@
   // "__proto__"/"constructor"/"prototype" ni claves desconocidas — evita
   // contaminación del prototipo si algún día esta clave se escribe desde
   // fuera del propio código (defensa en profundidad).
-  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash'];
+  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen'];
   const SHEET_ID_RE = /^[A-Za-z0-9_-]{20,100}$/;
   function safeMergeSettings(target, parsed){
     if(!parsed || typeof parsed !== 'object') return target;
@@ -574,6 +574,7 @@
     target.gridMov = Number.isInteger(target.gridMov) ? target.gridMov : undefined;
     target.gridSaldos = Number.isInteger(target.gridSaldos) ? target.gridSaldos : undefined;
     target.estiloVersion = Number.isInteger(target.estiloVersion) ? target.estiloVersion : undefined;
+    target.gridResumen = Number.isInteger(target.gridResumen) ? target.gridResumen : undefined;
     // Atajo del iPhone: solo una URL de Apps Script (/exec) y una clave hex de 48 caracteres.
     target.atajoUrl = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,200}\/exec$/.test(target.atajoUrl || '') ? target.atajoUrl : '';
     target.atajoClave = /^[a-f0-9]{48}$/.test(target.atajoClave || '') ? target.atajoClave : '';
@@ -1396,7 +1397,6 @@
   document.getElementById('btnSettings').onclick = ()=>{
     document.getElementById('atajoSettingsEstado').textContent = atajoConfigurado() ? 'Activo' : 'Configurar';
     document.getElementById('bloqueoSettingsEstado').textContent = leerLock() ? 'Activo' : 'Desactivado';
-    document.getElementById('btnAplicarDiseno').style.display = syncHabilitado() ? 'flex' : 'none';
     toggleOverlay('overlaySettings', true);
   };
   document.getElementById('cancelSettings').onclick = ()=>toggleOverlay('overlaySettings', false);
@@ -1581,6 +1581,10 @@
 
   // ---------- Refrescar / TC toggle en el header ----------
   document.getElementById('btnRefresh').onclick = ()=>{
+    // Giro breve del icono como respuesta visual al toque.
+    const btnR = document.getElementById('btnRefresh');
+    btnR.classList.remove('girando'); void btnR.offsetWidth; btnR.classList.add('girando');
+    setTimeout(()=>btnR.classList.remove('girando'), 750);
     accrueInterest();
     const a = processAutomaticos();
     const b = processPlanesCuotas();
@@ -3156,13 +3160,74 @@ showToast(r.mensaje);
   }
 
   // ----- Pestaña "Resumen": indicadores del mes, últimos 12 meses, categorías y saldo -----
-  // Todo con fórmulas sobre Movimientos y Saldos: se actualiza solo con cada sincronización.
-  // Se reconstruye completa cada vez que cambia la versión del diseño.
+  // SIN FÓRMULAS: Reckly calcula los totales con sus propios datos y los escribe como
+  // valores (números y texto). Así funciona igual en cualquier idioma o país: las
+  // fórmulas dependen del idioma regional de la hoja (coma o punto y coma) y fallaban.
+  // Los valores se actualizan en cada sincronización (actualizarResumen).
+  const RES_FILA_MESES = 10, RES_FILA_CATS = 26;
+  const RES_CATEGORIAS = CATEGORIAS_EGRESO.map(c=>c.v).concat(['Sin categoría']);
+
+  function datosResumen(){
+    const ahora = new Date();
+    const y = ahora.getFullYear(), m = ahora.getMonth();
+    const movs = data.movimientos.map(x=>({ t: new Date(x.fecha).getTime(), tipo: x.tipo, monto: Number(x.monto) || 0, cat: x.categoria || '' }));
+    const meses = [];
+    for(let k = 11; k >= 0; k--){
+      const ini = new Date(y, m - k, 1).getTime(), fin = new Date(y, m - k + 1, 1).getTime();
+      let ing = 0, egr = 0;
+      movs.forEach(x=>{ if(x.t >= ini && x.t < fin){ if(x.tipo === 'Ingreso') ing += x.monto; else if(x.tipo === 'Egreso') egr += x.monto; } });
+      const nombre = new Date(y, m - k, 1).toLocaleDateString('es-CO', { month: 'long', year: 'numeric' });
+      meses.push({ nombre: nombre.charAt(0).toUpperCase() + nombre.slice(1), ing: Math.round(ing), egr: Math.round(egr), bal: Math.round(ing - egr) });
+    }
+    const iniMes = new Date(y, m, 1).getTime();
+    const porCat = {};
+    RES_CATEGORIAS.forEach(c=>{ porCat[c] = 0; });
+    movs.forEach(x=>{
+      if(x.tipo !== 'Egreso' || x.t < iniMes) return;
+      const c = hasOwn(porCat, x.cat) && x.cat !== 'Sin categoría' ? x.cat : 'Sin categoría';
+      porCat[c] += x.monto;
+    });
+    const totalCat = Object.keys(porCat).reduce((a, c)=>a + porCat[c], 0);
+    // De mayor a menor gasto; las categorías sin gastos quedan al final.
+    const cats = RES_CATEGORIAS.map((c, i)=>({ c, v: Math.round(porCat[c]), i }))
+      .sort((a, b)=> (b.v - a.v) || (a.i - b.i))
+      .map(o=>({ nombre: o.c, monto: o.v, pct: totalCat > 0 ? o.v / totalCat : 0 }));
+    const actual = meses[11];
+    const pad = n=>String(n).padStart(2, '0');
+    return {
+      saldo: Math.round(data.cuentas.filter(c=>c.incluirTotal).reduce((a, c)=>a + saldoCuenta(c.nombre), 0)),
+      notaSaldo: `Actualizado ${pad(ahora.getDate())}/${pad(ahora.getMonth() + 1)}/${ahora.getFullYear()} ${pad(ahora.getHours())}:${pad(ahora.getMinutes())}`,
+      notaMes: 'Desde el 1 de ' + ahora.toLocaleDateString('es-CO', { month: 'long' }),
+      ingMes: actual.ing, egrMes: actual.egr, balMes: actual.bal,
+      meses, cats,
+      totIng: meses.reduce((a, x)=>a + x.ing, 0), totEgr: meses.reduce((a, x)=>a + x.egr, 0)
+    };
+  }
+
+  // Escribe solo VALORES (sin tocar el formato) en un bloque de celdas.
+  function xlValores(gid, r0, c0, matriz){
+    return { updateCells: {
+      start: { sheetId: gid, rowIndex: r0, columnIndex: c0 },
+      rows: matriz.map(fila=>({ values: fila.map(v=>({ userEnteredValue: typeof v === 'number' ? { numberValue: v } : { stringValue: String(v) } })) })),
+      fields: 'userEnteredValue'
+    }};
+  }
+  function solicitudesValoresResumen(idR){
+    const d = datosResumen();
+    const req = [
+      xlValores(idR, 5, 1, [[d.saldo]]), xlValores(idR, 6, 1, [[d.notaSaldo]]),
+      xlValores(idR, 5, 3, [[d.ingMes]]), xlValores(idR, 6, 3, [[d.notaMes]]),
+      xlValores(idR, 5, 5, [[d.egrMes]]), xlValores(idR, 6, 5, [[d.notaMes]]),
+      xlValores(idR, 5, 7, [[d.balMes]]),
+      xlValores(idR, RES_FILA_MESES, 1, d.meses.map(x=>[x.nombre, x.ing, x.egr, x.bal])),
+      xlValores(idR, RES_FILA_MESES + 12, 2, [[d.totIng, d.totEgr, d.totIng - d.totEgr]]),
+      xlValores(idR, RES_FILA_CATS, 1, d.cats.map(x=>[x.nombre, x.monto, x.pct]))
+    ];
+    return req;
+  }
+
   function solicitudesResumen(idR, gridSaldos){
     const req = [];
-    const MOV = 'Movimientos!';
-    const inicioMes = '(EOMONTH(TODAY(),-1)+1)';
-    const sumMes = tipo => `=SUMIFS(${MOV}$C:$C,${MOV}$B:$B,"${tipo}",${MOV}$A:$A,">="&${inicioMes})`;
 
     // Rejilla: A y J son márgenes; B a I es el contenido.
     req.push(xlColWidth(idR, 0, 1, 18), xlColWidth(idR, 1, 2, 190), xlColWidth(idR, 2, 9, 128), xlColWidth(idR, 9, 10, 18));
@@ -3177,19 +3242,18 @@ showToast(r.mensaje);
 
     // Tarjetas de indicadores (filas 5 a 7)
     const tarjetas = [
-      { titulo: 'SALDO TOTAL', valor: '=IFERROR(INDEX(Saldos!B:B,COUNTA(Saldos!A:A)),0)', color: XL.azulTexto, bg: XL.azulClaro,
-        nota: '=IFERROR("Actualizado "&TEXT(INDEX(Saldos!A:A,COUNTA(Saldos!A:A)),"dd/mm/yyyy hh:mm"),"Sin datos todavía")' },
-      { titulo: 'INGRESOS DEL MES', valor: sumMes('Ingreso'), color: XL.mentaTexto, bg: XL.mentaClara, nota: '="Desde el 1 de "&TEXT(TODAY(),"mmmm")' },
-      { titulo: 'EGRESOS DEL MES', valor: sumMes('Egreso'), color: XL.rojoTexto, bg: XL.rojoClaro, nota: '="Desde el 1 de "&TEXT(TODAY(),"mmmm")' },
-      { titulo: 'BALANCE DEL MES', valor: '=D6-F6', color: XL.lilaTexto, bg: XL.lilaClaro, nota: 'Ingresos menos egresos' }
+      { titulo: 'SALDO TOTAL', color: XL.azulTexto, bg: XL.azulClaro },
+      { titulo: 'INGRESOS DEL MES', color: XL.mentaTexto, bg: XL.mentaClara },
+      { titulo: 'EGRESOS DEL MES', color: XL.rojoTexto, bg: XL.rojoClaro },
+      { titulo: 'BALANCE DEL MES', color: XL.lilaTexto, bg: XL.lilaClaro, nota: 'Ingresos menos egresos' }
     ];
     req.push(xlRowHeight(idR, 3, 4, 12), xlRowHeight(idR, 4, 5, 28), xlRowHeight(idR, 5, 6, 46), xlRowHeight(idR, 6, 7, 26));
     tarjetas.forEach((t, i)=>{
       const c = 1 + i*2;
       req.push(xlFormato(xlRango(idR, 4, 7, c, c+2), { bg: t.bg }));
       req.push(xlCelda(idR, 4, c, t.titulo, { bg: t.bg, size: 9, bold: true, color: XL.gris }));
-      req.push(xlCelda(idR, 5, c, t.valor, { bg: t.bg, size: 20, bold: true, color: t.color, num: XL_MONEDA, numType: 'CURRENCY' }));
-      req.push(xlCelda(idR, 6, c, t.nota, { bg: t.bg, size: 9, color: XL.gris }));
+      req.push(xlCelda(idR, 5, c, 0, { bg: t.bg, size: 20, bold: true, color: t.color, num: XL_MONEDA, numType: 'CURRENCY' }));
+      req.push(xlCelda(idR, 6, c, t.nota || '', { bg: t.bg, size: 9, color: XL.gris }));
       [4, 5, 6].forEach(r=> req.push(xlUnir(idR, r, r+1, c, c+2)));
       // Separación blanca entre tarjetas.
       req.push({ updateBorders: { range: xlRango(idR, 4, 7, c, c+2),
@@ -3198,7 +3262,6 @@ showToast(r.mensaje);
     });
     req.push(xlReglaNumero(xlRango(idR, 5, 6, 7, 9), 'NUMBER_LESS', 0, XL.rojo));
 
-    // Sección: últimos 12 meses (tabla B10:E22 + gráfica de columnas a la derecha)
     const tituloSeccion = (r, texto)=>{
       req.push(xlRowHeight(idR, r, r+1, 34));
       req.push(xlCelda(idR, r, 1, texto, { size: 13, bold: true, color: XL.tinta }));
@@ -3208,41 +3271,39 @@ showToast(r.mensaje);
       textos.forEach((tx, i)=> req.push(xlCelda(idR, r, c0+i, tx, { bg: XL.encabezado, bold: true, size: 10, color: XL.encabezadoTexto, align: i === 0 ? 'LEFT' : 'RIGHT' })));
       req.push({ updateBorders: { range: xlRango(idR, r, r+1, c0, c0+textos.length), bottom: { style: 'SOLID_MEDIUM', colorStyle: { rgbColor: XL.menta } } } });
     };
+
+    // Sección: últimos 12 meses (tabla + gráfica de columnas a la derecha)
     tituloSeccion(8, 'Ingresos y egresos · últimos 12 meses');
     encabezadoTabla(9, 1, ['Mes', 'Ingresos', 'Egresos', 'Balance']);
     for(let k = 0; k < 12; k++){
-      const r = 10 + k, fila = r + 1, atras = 11 - k;
+      const r = RES_FILA_MESES + k;
       const bg = k % 2 ? XL.banda : XL.blanco;
-      const rangoMes = `${MOV}$A:$A,">="&$B${fila},${MOV}$A:$A,"<"&EDATE($B${fila},1)`;
-      req.push(xlCelda(idR, r, 1, `=EOMONTH(TODAY(),${-atras - 1})+1`, { bg, num: 'mmmm yyyy', numType: 'DATE', color: XL.tinta }));
-      req.push(xlCelda(idR, r, 2, `=SUMIFS(${MOV}$C:$C,${MOV}$B:$B,"Ingreso",${rangoMes})`, { bg, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', color: XL.mentaTexto }));
-      req.push(xlCelda(idR, r, 3, `=SUMIFS(${MOV}$C:$C,${MOV}$B:$B,"Egreso",${rangoMes})`, { bg, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', color: XL.rojoTexto }));
-      req.push(xlCelda(idR, r, 4, `=C${fila}-D${fila}`, { bg, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', bold: true, color: XL.tinta }));
+      req.push(xlCelda(idR, r, 1, '', { bg, color: XL.tinta }));
+      req.push(xlCelda(idR, r, 2, 0, { bg, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', color: XL.mentaTexto }));
+      req.push(xlCelda(idR, r, 3, 0, { bg, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', color: XL.rojoTexto }));
+      req.push(xlCelda(idR, r, 4, 0, { bg, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', bold: true, color: XL.tinta }));
     }
-    req.push(xlReglaNumero(xlRango(idR, 10, 22, 4, 5), 'NUMBER_LESS', 0, XL.rojo));
-    req.push(xlReglaNumero(xlRango(idR, 10, 22, 4, 5), 'NUMBER_GREATER', 0, XL.menta));
-    // Fila de totales del año
-    req.push(xlCelda(idR, 22, 1, 'Total 12 meses', { bold: true, color: XL.tinta, bg: XL.azulClaro }));
-    ['C', 'D', 'E'].forEach((col, i)=> req.push(xlCelda(idR, 22, 2+i, `=SUM(${col}11:${col}22)`, { bold: true, bg: XL.azulClaro, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', color: XL.tinta })));
+    req.push(xlReglaNumero(xlRango(idR, RES_FILA_MESES, RES_FILA_MESES + 13, 4, 5), 'NUMBER_LESS', 0, XL.rojo));
+    req.push(xlReglaNumero(xlRango(idR, RES_FILA_MESES, RES_FILA_MESES + 12, 4, 5), 'NUMBER_GREATER', 0, XL.menta));
+    // Fila de totales de los 12 meses
+    req.push(xlCelda(idR, RES_FILA_MESES + 12, 1, 'Total 12 meses', { bold: true, color: XL.tinta, bg: XL.azulClaro }));
+    [2, 3, 4].forEach(c=> req.push(xlCelda(idR, RES_FILA_MESES + 12, c, 0, { bold: true, bg: XL.azulClaro, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', color: XL.tinta })));
 
-    // Sección: egresos por categoría del mes (tabla B26:D43 + gráfica de dona)
-    tituloSeccion(24, 'Egresos por categoría · este mes');
-    encabezadoTabla(25, 1, ['Categoría', 'Monto', '% del total']);
-    const categorias = CATEGORIAS_EGRESO.map(c=>c.v).concat(['Sin categoría']);
-    categorias.forEach((cat, k)=>{
-      const r = 26 + k, fila = r + 1;
+    // Sección: egresos por categoría del mes (tabla + gráfica de dona)
+    tituloSeccion(RES_FILA_CATS - 2, 'Egresos por categoría · este mes');
+    encabezadoTabla(RES_FILA_CATS - 1, 1, ['Categoría', 'Monto', '% del total']);
+    const finCat = RES_FILA_CATS + RES_CATEGORIAS.length;
+    RES_CATEGORIAS.forEach((cat, k)=>{
+      const r = RES_FILA_CATS + k;
       const bg = k % 2 ? XL.banda : XL.blanco;
-      const criterio = cat === 'Sin categoría' ? '""' : `$B${fila}`;
       req.push(xlCelda(idR, r, 1, cat, { bg, color: XL.tinta }));
-      req.push(xlCelda(idR, r, 2, `=SUMIFS(${MOV}$C:$C,${MOV}$B:$B,"Egreso",${MOV}$F:$F,${criterio},${MOV}$A:$A,">="&${inicioMes})`,
-        { bg, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', color: XL.tinta }));
-      req.push(xlCelda(idR, r, 3, `=IFERROR(C${fila}/SUM($C$27:$C$${26 + categorias.length}),0)`, { bg, num: '0%', numType: 'PERCENT', align: 'RIGHT', color: XL.gris }));
+      req.push(xlCelda(idR, r, 2, 0, { bg, num: XL_MONEDA, numType: 'CURRENCY', align: 'RIGHT', color: XL.tinta }));
+      req.push(xlCelda(idR, r, 3, 0, { bg, num: '0%', numType: 'PERCENT', align: 'RIGHT', color: XL.gris }));
     });
-    const finCat = 26 + categorias.length;
-    // Las categorías sin gastos se ven en gris tenue.
-    req.push(xlReglaColor(xlRango(idR, 26, finCat, 1, 4), `=$C27=0`, { color: xlRgb('#B8C0CC') }));
+    // Las categorías sin gastos se ven en gris tenue (fórmula sin separadores: vale en cualquier idioma).
+    req.push(xlReglaColor(xlRango(idR, RES_FILA_CATS, finCat, 1, 4), `=$C${RES_FILA_CATS + 1}=0`, { color: xlRgb('#B8C0CC') }));
 
-    // Sección: evolución del saldo total (gráfica de línea a lo ancho)
+    // Sección: evolución del saldo total (gráfica a lo ancho)
     tituloSeccion(finCat + 2, 'Evolución del saldo total');
 
     // Gráficas
@@ -3252,16 +3313,16 @@ showToast(r.mensaje);
     req.push({ addChart: { chart: {
       spec: { title: 'Ingresos y egresos por mes', titleTextFormat: tituloGraf, fontName: XL_FUENTE, backgroundColorStyle: { rgbColor: XL.blanco },
         basicChart: { chartType: 'COLUMN', legendPosition: 'BOTTOM_LEGEND', headerCount: 1,
-          domains: [{ domain: fuente(9, 22, 1, 2) }],
+          domains: [{ domain: fuente(9, RES_FILA_MESES + 12, 1, 2) }],
           series: [
-            { series: fuente(9, 22, 2, 3), targetAxis: 'LEFT_AXIS', colorStyle: { rgbColor: XL.mentaViva } },
-            { series: fuente(9, 22, 3, 4), targetAxis: 'LEFT_AXIS', colorStyle: { rgbColor: XL.coral } }
+            { series: fuente(9, RES_FILA_MESES + 12, 2, 3), targetAxis: 'LEFT_AXIS', colorStyle: { rgbColor: XL.mentaViva } },
+            { series: fuente(9, RES_FILA_MESES + 12, 3, 4), targetAxis: 'LEFT_AXIS', colorStyle: { rgbColor: XL.coral } }
           ] } },
       position: posicion(9, 5, 500, 340) } } });
     req.push({ addChart: { chart: {
       spec: { title: 'Egresos por categoría', titleTextFormat: tituloGraf, fontName: XL_FUENTE, backgroundColorStyle: { rgbColor: XL.blanco },
-        pieChart: { legendPosition: 'RIGHT_LEGEND', pieHole: 0.55, domain: fuente(26, finCat, 1, 2), series: fuente(26, finCat, 2, 3) } },
-      position: posicion(25, 5, 500, 440) } } });
+        pieChart: { legendPosition: 'RIGHT_LEGEND', pieHole: 0.55, domain: fuente(RES_FILA_CATS, finCat, 1, 2), series: fuente(RES_FILA_CATS, finCat, 2, 3) } },
+      position: posicion(RES_FILA_CATS - 1, 5, 500, 440) } } });
     req.push({ addChart: { chart: {
       spec: { title: 'Saldo total disponible', titleTextFormat: tituloGraf, fontName: XL_FUENTE, backgroundColorStyle: { rgbColor: XL.blanco },
         basicChart: { chartType: 'AREA', legendPosition: 'NO_LEGEND', headerCount: 1,
@@ -3271,7 +3332,24 @@ showToast(r.mensaje);
 
     // Aviso (no bloquea) si alguien intenta editar a mano: la pestaña la genera Reckly.
     req.push({ addProtectedRange: { protectedRange: { range: { sheetId: idR }, warningOnly: true, description: 'Generado por Reckly: se reconstruye solo' } } });
-    return req;
+
+    // Datos actuales desde el primer momento.
+    return req.concat(solicitudesValoresResumen(idR));
+  }
+
+  // Actualiza los valores del Resumen en cada sincronización (una sola petición).
+  async function actualizarResumen(token, sheetId){
+    if(!Number.isInteger(settings.gridResumen)) return;
+    try{
+      await sheetsBatchUpdate(token, sheetId, solicitudesValoresResumen(settings.gridResumen));
+    }catch(e){
+      if(e && e.status === 404) throw e;
+      // La pestaña Resumen ya no existe o cambió: se recrea con el diseño en la próxima sesión.
+      settings.gridResumen = undefined;
+      settings.estiloVersion = undefined;
+      saveSettingsLS();
+      logSecurityEvent('sync_call_failed', 'Resumen: ' + errorTexto(e));
+    }
   }
 
   async function aplicarFormatoHoja(token, spreadsheetId, gridMov, gridSaldos){
@@ -3288,20 +3366,12 @@ showToast(r.mensaje);
       (s.bandedRanges || []).forEach(b=> limpiar.push({ deleteBanding: { bandedRangeId: b.bandedRangeId } }));
       for(let i = (s.conditionalFormats || []).length - 1; i >= 0; i--) limpiar.push({ deleteConditionalFormatRule: { sheetId: gid, index: i } });
     });
-    const esEgreso = '=OR($B2="Egreso",$B2="Compra")';
-    const esIngreso = '=OR($B2="Ingreso",$B2="Pago")';
+    // Fórmulas SIN separadores de argumentos (ni coma ni punto y coma): Google las acepta
+    // en cualquier idioma regional. Antes OR(..,..) fallaba con la hoja en español.
+    const esEgreso = '=($B2="Egreso")+($B2="Compra")';
+    const esIngreso = '=($B2="Ingreso")+($B2="Pago")';
     const bandeja = hojas.find(s=>s.properties && s.properties.title === 'Bandeja');
 
-    // Google interpreta las fórmulas con el idioma regional de la hoja: en español
-    // (es_CO) separa argumentos con ";" y las fórmulas con "," daban "Error de análisis".
-    // Por eso las fórmulas se escriben con la hoja en inglés y, EN EL MISMO PAQUETE
-    // (que Google aplica completo o nada), se devuelve a español. Quedan guardadas y
-    // Google las muestra en español; la hoja nunca queda en inglés.
-    const conFormulasEnIngles = reqs=>[
-      { updateSpreadsheetProperties: { properties: { locale: 'en_US' }, fields: 'locale' } },
-      ...reqs,
-      { updateSpreadsheetProperties: { properties: { locale: 'es_CO' }, fields: 'locale' } }
-    ];
 
     // El diseño se aplica por PARTES independientes: si Google rechaza una, las demás
     // se aplican igual (antes un solo valor inválido dejaba toda la hoja sin diseño).
@@ -3328,13 +3398,13 @@ showToast(r.mensaje);
         xlColWidth(gridMov, 3, 4, 180), xlColWidth(gridMov, 4, 5, 320), xlColWidth(gridMov, 5, 6, 200)
       ]],
       ['Movimientos: franjas', [ xlBanda(gridMov, 6) ]],
-      ['Movimientos: colores por tipo', conFormulasEnIngles([
+      ['Movimientos: colores por tipo', [
         // Tipo como "etiqueta" de color y monto en verde o coral según el tipo.
         xlReglaColor(xlRango(gridMov, 1, null, 1, 2), esEgreso, { color: XL.rojoTexto, bg: XL.rojoClaro, bold: true }),
         xlReglaColor(xlRango(gridMov, 1, null, 1, 2), esIngreso, { color: XL.mentaTexto, bg: XL.mentaClara, bold: true }),
         xlReglaColor(xlRango(gridMov, 1, null, 2, 3), esEgreso, { color: XL.rojo, bold: true }),
         xlReglaColor(xlRango(gridMov, 1, null, 2, 3), esIngreso, { color: XL.menta, bold: true })
-      ])],
+      ]],
       ['Movimientos: columna ID oculta', [
         // Columna G: id interno de cada movimiento (oculta; la usa Reckly para poder borrar filas).
         xlFormato(xlRango(gridMov, 1, null, 6, 7), { size: 8, color: XL.gris }),
@@ -3380,7 +3450,7 @@ showToast(r.mensaje);
     if(previo) reqR.push({ deleteSheet: { sheetId: previo.properties.sheetId } });
     reqR.push({ addSheet: { properties: { sheetId: idR, title: 'Resumen', index: 0,
       gridProperties: { rowCount: 70, columnCount: 10, hideGridlines: true }, tabColorStyle: { rgbColor: XL.menta } } } });
-    partes.push(['Resumen', conFormulasEnIngles(reqR.concat(solicitudesResumen(idR, gridSaldos)))]);
+    partes.push(['Resumen', reqR.concat(solicitudesResumen(idR, gridSaldos))]);
 
     // Tema de la hoja (fuente y colores de acento de Reckly, también en las gráficas).
     const par = (tipo, hex)=>({ colorType: tipo, color: { rgbColor: xlRgb(hex) } });
@@ -3399,6 +3469,7 @@ showToast(r.mensaje);
         fallos.push(nombre + ': ' + errorTexto(e));
       }
     }
+    if(!fallos.some(f=>f.indexOf('Resumen:') === 0)){ settings.gridResumen = idR; saveSettingsLS(); }
     ultimoErrorFormato = fallos.join(' · ');
     if(fallos.length) logSecurityEvent('sync_call_failed', 'Diseño de la hoja: ' + ultimoErrorFormato);
     return fallos;
@@ -3413,7 +3484,7 @@ showToast(r.mensaje);
     return { gridMov: mov.properties.sheetId, gridSaldos: sal.properties.sheetId };
   }
 
-  const ESTILO_HOJA_VERSION = 9;
+  const ESTILO_HOJA_VERSION = 10;
   let ultimoErrorFormato = '';
   // La columna G (oculta) guarda el id de cada movimiento: permite borrarlo también de la hoja.
   const ENCABEZADO_MOV = ['Fecha','Tipo','Monto','Cuenta','Descripción','Categoría','ID'];
@@ -3424,6 +3495,7 @@ showToast(r.mensaje);
     settings.gridMov = undefined;
     settings.gridSaldos = undefined;
     settings.estiloVersion = undefined;
+    settings.gridResumen = undefined;
     settings.saldosHeaderDirty = false;
     saveSettingsLS();
   }
@@ -3590,6 +3662,8 @@ showToast(r.mensaje);
       await appendSaldosRow(token, sheetId);
       saldosPendiente = false;
       savePendingRows();
+      // Los indicadores de la pestaña Resumen se recalculan con cada cambio.
+      await actualizarResumen(token, sheetId);
     }
   }
 
@@ -3625,27 +3699,6 @@ showToast(r.mensaje);
       renderSyncStatus();
     }
   }
-
-  // Ajustes › "Aplicar diseño a mi hoja": vuelve a aplicar el diseño completo ahora mismo.
-  // getToken(true) va sin await previo para que el navegador permita la ventana de Google.
-  document.getElementById('btnAplicarDiseno').onclick = ()=>{
-    if(!syncHabilitado()){ showToast('Primero conecta Google Drive desde la pantalla principal'); return; }
-    const tokenP = getToken(true);
-    toggleOverlay('overlaySettings', false);
-    showToast('🎨 Aplicando el diseño a tu hoja…');
-    tokenP.then(async ()=>{
-      settings.estiloVersion = undefined;
-      saveSettingsLS();
-      estiloIntentadoEnSesion = false;
-      ultimoErrorFormato = '';
-      saldosPendiente = true;
-      savePendingRows();
-      await queueSync(()=>flushSheets());
-      if(lastError) showError(lastError, 'No se pudo aplicar el diseño');
-      else if(ultimoErrorFormato) showError(ultimoErrorFormato, 'Parte del diseño no se aplicó');
-      else showToast('🎨 Diseño aplicado. Abre tu hoja para verlo');
-    }).catch(e=> showError(errorTexto(e), 'No se pudo conectar con Google'));
-  };
 
   document.getElementById('btnConnect').onclick = async ()=>{
     if(!HARDCODED_CLIENT_ID || HARDCODED_CLIENT_ID.indexOf('PEGA_AQUI') === 0){
