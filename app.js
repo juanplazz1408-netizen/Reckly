@@ -558,7 +558,7 @@
   // "__proto__"/"constructor"/"prototype" ni claves desconocidas — evita
   // contaminación del prototipo si algún día esta clave se escribe desde
   // fuera del propio código (defensa en profundidad).
-  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave'];
+  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash'];
   const SHEET_ID_RE = /^[A-Za-z0-9_-]{20,100}$/;
   function safeMergeSettings(target, parsed){
     if(!parsed || typeof parsed !== 'object') return target;
@@ -577,6 +577,7 @@
     // Atajo del iPhone: solo una URL de Apps Script (/exec) y una clave hex de 48 caracteres.
     target.atajoUrl = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,200}\/exec$/.test(target.atajoUrl || '') ? target.atajoUrl : '';
     target.atajoClave = /^[a-f0-9]{48}$/.test(target.atajoClave || '') ? target.atajoClave : '';
+    target.atajoCuentasHash = /^[a-z0-9]{1,16}$/.test(target.atajoCuentasHash || '') ? target.atajoCuentasHash : '';
     const columnMap = {};
     if(target.columnMap && typeof target.columnMap === 'object' && !Array.isArray(target.columnMap)){
       Object.keys(target.columnMap).slice(0,MAX_RECORDS).forEach(name=>{
@@ -1236,6 +1237,7 @@
     if(currentPageIndex === 3) renderGraficasTC();
 
     renderSyncStatus();
+    programarSyncCuentas();
   }
 
   function renderSyncStatus(){
@@ -1592,7 +1594,7 @@
   const ATAJO_CLAVE_RE = /^[a-f0-9]{48}$/;
   const ATAJO_ID_RE = /^[A-Za-z0-9-]{8,60}$/;
   // Versión del código de la bandeja. Si la del usuario es más vieja, se le pide actualizarla.
-  const BANDEJA_VERSION = 2;
+  const BANDEJA_VERSION = 3;
   let avisoVersionBandeja = false;
 
   function atajoConfigurado(){
@@ -1610,7 +1612,7 @@
 
   // Código de la bandeja que el usuario pega en Extensiones › Apps Script de su hoja.
   function codigoBandeja(clave){
-    return `// Reckly · Bandeja del Atajo del iPhone
+    return `// Reckly · Bandeja de los botones rápidos (iPhone y Android)
 // Pegar en la hoja "Reckly": Extensiones > Apps Script. Luego:
 // Implementar > Nueva implementación > Aplicación web
 //   Ejecutar como: Yo   ·   Quién tiene acceso: Cualquier usuario
@@ -1619,14 +1621,27 @@ const CLAVE = '${clave}';
 const VERSION = ${BANDEJA_VERSION};
 const HOJA = 'Bandeja';
 const MAX_PENDIENTES = 500;
-const MAX_CUERPO = 4096;          // bytes máximos por petición
+const MAX_CUERPO = 65536;         // bytes máximos por petición
 const MAX_AGREGAR_MINUTO = 20;    // movimientos nuevos por minuto
+const MAX_CUENTAS = 200;
+const IMPORT_SEGUNDOS = 600;      // vigencia del enlace de instalación para Android
 // No hay bloqueo por intentos fallidos a propósito: la clave tiene 192 bits (adivinarla
 // es inviable) y un bloqueo global permitiría a cualquiera con la URL dejar sin servicio
 // al dueño enviando claves falsas.
 
-// No revela nada útil a quien abra la URL en un navegador.
-function doGet() {
+// GET: solo sirve para entregar, UNA vez, la configuración del botón de Android a la app
+// HTTP Shortcuts (enlace con un código aleatorio de un solo uso que caduca en 10 min).
+// Para cualquier otra cosa no revela nada.
+function doGet(e) {
+  const codigo = String((e && e.parameter && e.parameter.importar) || '');
+  if (/^[a-f0-9]{64}$/.test(codigo)) {
+    const cache = CacheService.getScriptCache();
+    const config = cache.get('imp_' + codigo);
+    if (config) {
+      cache.remove('imp_' + codigo);
+      return ContentService.createTextOutput(config).setMimeType(ContentService.MimeType.JSON);
+    }
+  }
   return salida_({ ok: true });
 }
 
@@ -1652,6 +1667,9 @@ function doPost(e) {
     }
     if (p.accion === 'leer') return leer_();
     if (p.accion === 'confirmar') return confirmar_(p);
+    if (p.accion === 'cuentas') return salida_({ ok: true, cuentas: cuentas_() });
+    if (p.accion === 'guardarCuentas') return guardarCuentas_(p);
+    if (p.accion === 'prepararImport') return prepararImport_(p);
     return salida_({ ok: false, error: 'Acción desconocida' });
   } finally {
     lock.releaseLock();
@@ -1712,10 +1730,19 @@ function miles_(n) {
 function agregar_(p) {
   const t = String(p.tipo || '').trim().toLowerCase();
   const tipo = t === 'ingreso' ? 'Ingreso' : t === 'egreso' ? 'Egreso' : '';
-  const cuenta = texto_(p.cuenta, 60);
+  let cuenta = texto_(p.cuenta, 60);
   const monto = monto_(p.monto);
   if (!tipo) return salida_({ ok: false, error: 'El tipo debe ser Ingreso o Egreso' });
   if (!cuenta) return salida_({ ok: false, error: 'Falta la cuenta' });
+  // Si Reckly ya envió la lista de cuentas, solo se aceptan cuentas que existen
+  // (sin distinguir mayúsculas), con su nombre exacto.
+  const lista = cuentas_();
+  if (lista.length) {
+    const buscada = String(p.cuenta).trim().toLowerCase();
+    const exacta = lista.filter(function (c) { return c.toLowerCase() === buscada; })[0];
+    if (!exacta) return salida_({ ok: false, error: 'La cuenta "' + String(p.cuenta).slice(0, 60) + '" no existe en Reckly' });
+    cuenta = texto_(exacta, 60);
+  }
   if (!isFinite(monto) || monto <= 0 || monto > 1e12) return salida_({ ok: false, error: 'Monto inválido' });
   const sh = hoja_();
   if (sh.getLastRow() - 1 >= MAX_PENDIENTES) {
@@ -1758,7 +1785,38 @@ function confirmar_(p) {
   return salida_({ ok: true, borrados: borrados });
 }
 
+// Lista de cuentas que Reckly comparte con los atajos (para elegir de una lista).
+function cuentas_() {
+  try {
+    const v = JSON.parse(PropertiesService.getScriptProperties().getProperty('cuentas') || '[]');
+    return Array.isArray(v) ? v.filter(function (c) { return typeof c === 'string' && c; }).slice(0, MAX_CUENTAS) : [];
+  } catch (err) { return []; }
+}
+
+function guardarCuentas_(p) {
+  if (!Array.isArray(p.cuentas) || p.cuentas.length > MAX_CUENTAS) return salida_({ ok: false, error: 'Lista de cuentas inválida' });
+  const limpias = [];
+  for (let i = 0; i < p.cuentas.length; i++) {
+    const c = String(p.cuentas[i] == null ? '' : p.cuentas[i]).trim().slice(0, 60);
+    if (c && limpias.indexOf(c) < 0) limpias.push(c);
+  }
+  PropertiesService.getScriptProperties().setProperty('cuentas', JSON.stringify(limpias));
+  return salida_({ ok: true, cuentas: limpias.length });
+}
+
+// Guarda la configuración del botón de Android bajo un código aleatorio de un solo uso.
+function prepararImport_(p) {
+  const config = typeof p.config === 'string' ? p.config : '';
+  if (!config || config.length > 60000) return salida_({ ok: false, error: 'Configuración inválida' });
+  try { JSON.parse(config); } catch (err) { return salida_({ ok: false, error: 'Configuración inválida' }); }
+  const codigo = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').toLowerCase();
+  CacheService.getScriptCache().put('imp_' + codigo, config, IMPORT_SEGUNDOS);
+  return salida_({ ok: true, codigo: codigo });
+}
+
 function salida_(obj) {
+  // Los atajos muestran "mensaje" en la notificación, también cuando hay un error.
+  if (obj && obj.ok === false && !obj.mensaje) obj.mensaje = '❌ ' + obj.error;
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 `;
@@ -1800,10 +1858,12 @@ function salida_(obj) {
     bandejaUltima = Date.now();
     try{
       const j = await llamarBandeja({accion:'leer'});
-      if(!(Number(j.version) >= BANDEJA_VERSION) && !avisoVersionBandeja){
+      bandejaVersionVista = Number(j.version) || 1;
+      if(bandejaVersionVista < BANDEJA_VERSION && !avisoVersionBandeja){
         avisoVersionBandeja = true;
-        setTimeout(()=>showToast('🔐 Hay una versión más segura del código de la bandeja: Ajustes › ⚡ › Copiar código, pégalo en Apps Script e implementa una nueva versión'), 2600);
+        setTimeout(()=>showToast('⚡ Hay una versión nueva del código de la bandeja (botones para Android y cuentas automáticas): Ajustes › ⚡ › Copiar código, pégalo en Apps Script e implementa una nueva versión'), 2600);
       }
+      if(bandejaVersionVista >= 3) sincronizarCuentasBandeja(false);
       const lista = Array.isArray(j.movimientos) ? j.movimientos.slice(0, 500) : [];
       const procesados = [];
       const sinCuenta = new Set();
@@ -1866,6 +1926,167 @@ function salida_(obj) {
     if(document.visibilityState === 'visible') importarBandeja({silencioso:true});
   });
 
+  // ---------- Cuentas compartidas con los atajos ----------
+  // Los atajos (iPhone y Android) piden la lista de cuentas a la bandeja, así no hay
+  // que escribirlas a mano ni rehacer el atajo cuando se crea o renombra una cuenta.
+  let bandejaVersionVista = 0;
+  let cuentasSyncTimer = null;
+  function hashTexto(s){
+    let h = 5381;
+    for(let i=0;i<s.length;i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+    return h.toString(36);
+  }
+  async function sincronizarCuentasBandeja(forzar){
+    if(!atajoConfigurado() || bloqueada) return false;
+    const nombres = data.cuentas.map(c=>c.nombre).slice(0, 200);
+    const h = hashTexto(nombres.join('\n'));
+    if(!forzar && h === settings.atajoCuentasHash) return true;
+    try{
+      await llamarBandeja({accion:'guardarCuentas', cuentas: nombres});
+      settings.atajoCuentasHash = h;
+      saveSettingsLS();
+      return true;
+    }catch(e){
+      logSecurityEvent('atajo_bandeja_error', 'guardarCuentas: ' + errorTexto(e));
+      return false;
+    }
+  }
+  // Se llama después de cada render: solo envía algo si la lista de cuentas cambió.
+  function programarSyncCuentas(){
+    if(!atajoConfigurado() || bandejaVersionVista < 3) return;
+    clearTimeout(cuentasSyncTimer);
+    cuentasSyncTimer = setTimeout(()=>sincronizarCuentasBandeja(false), 1500);
+  }
+
+  // ---------- Android: botón automático con HTTP Shortcuts ----------
+  // Android no deja que una app web cree un mosaico de Ajustes rápidos ni un widget.
+  // HTTP Shortcuts (gratis, código abierto, MIT) sí, y permite importar un atajo desde
+  // un enlace. Reckly arma la configuración, la deja en la bandeja bajo un código
+  // aleatorio de un solo uso (caduca en 10 min) y abre HTTP Shortcuts con ese enlace.
+  const HS_PAQUETE = 'ch.rmy.android.http_shortcuts';
+  const HS_PLAY = 'https://play.google.com/store/apps/details?id=' + HS_PAQUETE;
+  const HS_CATEGORIA_ID = 'c6a1e7d2-5b3f-4a8e-9d1c-2f7b8e4a6d90';
+  const HS_ATAJO_ID = '7e3b9c14-8a2d-4f6b-b1e5-0c9d8a7f3e21';
+  function scriptAndroid(){
+    return `// Reckly · Registrar movimiento (creado por Reckly).
+// Contiene la clave privada de tu bandeja: no compartas este atajo.
+const URL_BANDEJA = ${JSON.stringify(settings.atajoUrl)};
+const CLAVE = ${JSON.stringify(settings.atajoClave)};
+
+function llamar(datos) {
+  datos.clave = CLAVE;
+  const r = sendHttpRequest(URL_BANDEJA, {
+    method: 'POST',
+    body: JSON.stringify(datos),
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' }
+  });
+  if (r.status !== 'success' || !r.response) {
+    showToast('❌ No hay conexión con tu bandeja de Reckly. Intenta de nuevo.');
+    abort();
+  }
+  let j = null;
+  try { j = JSON.parse(r.response.body); } catch (e) {}
+  if (!j) { showToast('❌ La bandeja respondió algo inesperado.'); abort(); }
+  if (!j.ok) { showToast(j.mensaje || ('❌ ' + j.error)); abort(); }
+  return j;
+}
+
+const tipo = showSelection(['Egreso', 'Ingreso'], '¿Ingreso o egreso?');
+if (!tipo) abort();
+const cuentas = llamar({ accion: 'cuentas' }).cuentas || [];
+const cuenta = cuentas.length ? showSelection(cuentas, '¿Qué cuenta?') : prompt('Nombre exacto de la cuenta');
+if (!cuenta) abort();
+const monto = promptNumber('¿Monto?');
+if (monto === null || monto === undefined || monto === '') abort();
+const desc = prompt('Descripción (opcional)') || '';
+const r = llamar({ accion: 'agregar', tipo: tipo, cuenta: cuenta, monto: monto, desc: desc });
+showToast(r.mensaje);
+`;
+  }
+  function configAndroid(){
+    // Formato de importación de HTTP Shortcuts (versión 92 del formato, compatible desde la 90).
+    return JSON.stringify({
+      version: 92, compatibilityVersion: 90,
+      categories: [{
+        id: HS_CATEGORIA_ID, name: 'Reckly',
+        shortcuts: [{
+          id: HS_ATAJO_ID,
+          name: 'Registrar movimiento',
+          description: 'Reckly: ingreso o egreso sin abrir la app',
+          executionType: 'scripting',
+          codeOnPrepare: scriptAndroid(),
+          launcherShortcut: true,
+          quickSettingsTileShortcut: true
+        }]
+      }]
+    });
+  }
+  // Paso 1 (botón "Crear el botón"): prepara el enlace. Paso 2: el usuario toca el
+  // enlace que aparece (Android exige un toque directo para abrir otra app).
+  document.getElementById('btnAndroidPreparar').onclick = async ()=>{
+    if(!atajoConfigurado()){ showToast('Completa primero los pasos 1 a 3'); return; }
+    const btn = document.getElementById('btnAndroidPreparar');
+    const lnk = document.getElementById('lnkAndroidImport');
+    btn.disabled = true; btn.textContent = 'Preparando…';
+    lnk.style.display = 'none';
+    try{
+      await sincronizarCuentasBandeja(true);
+      const r = await llamarBandeja({accion:'prepararImport', config: configAndroid()});
+      if(!/^[a-f0-9]{64}$/.test(String(r.codigo || ''))) throw new Error('La bandeja no devolvió un código válido');
+      const urlImport = settings.atajoUrl + '?importar=' + r.codigo;
+      lnk.href = 'intent://import?url=' + encodeURIComponent(urlImport)
+        + '#Intent;scheme=http-shortcuts;package=' + HS_PAQUETE
+        + ';S.browser_fallback_url=' + encodeURIComponent(HS_PLAY) + ';end';
+      lnk.style.display = 'flex';
+      logSecurityEvent('atajo_android_preparado', 'Enlace de instalación de un solo uso creado');
+      showToast('Listo: toca "Abrir en HTTP Shortcuts" y acepta la importación');
+    }catch(e){
+      const msg = errorTexto(e);
+      showError(/desconocida/i.test(msg)
+        ? 'Tu bandeja tiene el código anterior. Toca "Copiar código" (paso 1), pégalo en Apps Script y usa Implementar › Administrar implementaciones › ✏️ › Versión: Nueva versión.'
+        : msg, 'No se pudo preparar el botón de Android');
+    }finally{
+      btn.disabled = false; btn.textContent = '⚡ Crear el botón automáticamente';
+    }
+  };
+  document.getElementById('lnkAndroidImport').addEventListener('click', ()=>{
+    // El código es de un solo uso: después de usarlo se oculta el enlace.
+    setTimeout(()=>{ document.getElementById('lnkAndroidImport').style.display = 'none'; }, 1500);
+  });
+  document.getElementById('btnAndroidPlay').onclick = ()=>{ window.open(HS_PLAY, '_blank', 'noopener'); };
+
+  // ---------- Accesos directos del ícono (Android) y ?nuevo= ----------
+  // manifest.json declara "Registrar egreso" / "Registrar ingreso"; abren Reckly con
+  // el formulario listo. Solo se acepta exactamente "egreso" o "ingreso".
+  function processNuevoMovimiento(){
+    const p = new URLSearchParams(window.location.search);
+    const v = p.get('nuevo');
+    if(v === null) return;
+    history.replaceState({}, '', window.location.pathname);
+    if(v !== 'egreso' && v !== 'ingreso') return;
+    if(!data.cuentas.length){ showToast('Primero agrega una cuenta'); return; }
+    document.getElementById(v === 'egreso' ? 'tipoEgreso' : 'tipoIngreso').click();
+    document.getElementById('btnAddMov').click();
+    setTimeout(()=>{ try{ document.getElementById('inMovMonto').focus(); }catch(e){} }, 300);
+  }
+
+  // ---------- Pestañas iPhone / Android ----------
+  function plataformaDetectada(){
+    const ua = navigator.userAgent || '';
+    if(/android/i.test(ua)) return 'android';
+    return 'ios';
+  }
+  function mostrarPlataforma(p){
+    document.querySelectorAll('.plat-tab').forEach(b=>{
+      const on = b.dataset.plat === p;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    document.getElementById('panelIos').style.display = p === 'ios' ? 'block' : 'none';
+    document.getElementById('panelAndroid').style.display = p === 'android' ? 'block' : 'none';
+  }
+  document.querySelectorAll('.plat-tab').forEach(b=>{ b.onclick = ()=>mostrarPlataforma(b.dataset.plat); });
+
   // ---------- Pantalla de configuración del atajo ----------
   async function copiarTexto(texto, mensaje){
     try{ await navigator.clipboard.writeText(texto); showToast(mensaje); }
@@ -1879,15 +2100,14 @@ function salida_(obj) {
       ? '✅ Atajo configurado. Reckly revisa la bandeja cada vez que la abres.'
       : (settings.sheetId ? 'Sigue los pasos para dejarlo listo (unos 5 minutos, una sola vez).' : 'Primero conecta Google Drive (botón "Conectar" en la pantalla principal): la bandeja vive en tu hoja de Reckly.');
     document.getElementById('inAtajoUrl').value = settings.atajoUrl || '';
-    document.getElementById('atajoPasosAtajo').style.opacity = conectado ? '1' : '.55';
+    document.querySelectorAll('.requiere-bandeja').forEach(el=>{ el.style.opacity = conectado ? '1' : '.55'; });
     document.getElementById('btnAtajoDesactivar').style.display = (settings.atajoUrl || settings.atajoClave) ? 'flex' : 'none';
-    document.getElementById('atajoCuentasPreview').textContent = data.cuentas.length
-      ? data.cuentas.map(c=>c.nombre).join(' · ')
-      : '(todavía no tienes cuentas)';
   }
   function abrirAtajo(){
     toggleOverlay('overlaySettings', false);
     renderAtajoEstado();
+    mostrarPlataforma(plataformaDetectada());
+    document.getElementById('lnkAndroidImport').style.display = 'none';
     toggleOverlay('overlayAtajo', true);
   }
   document.getElementById('openAtajo').onclick = abrirAtajo;
@@ -1938,14 +2158,11 @@ function salida_(obj) {
     if(!atajoConfigurado()){ showToast('Completa primero los pasos 1 a 3'); return; }
     copiarTexto(settings.atajoClave, 'Clave copiada');
   };
-  document.getElementById('btnAtajoCopiarCuentas').onclick = ()=>{
-    if(!data.cuentas.length){ showToast('Todavía no tienes cuentas creadas'); return; }
-    copiarTexto(data.cuentas.map(c=>c.nombre).join('\n'), 'Cuentas copiadas (una por línea)');
-  };
   document.getElementById('btnAtajoDesactivar').onclick = ()=>{
-    if(!confirm('¿Desactivar el atajo?\n\nReckly dejará de leer la bandeja y se generará una clave nueva: tendrías que volver a pegar el código en Apps Script y actualizar la clave en tu atajo.')) return;
+    if(!confirm('¿Desactivar los botones rápidos?\n\nReckly dejará de leer la bandeja y se generará una clave nueva: tendrías que volver a pegar el código en Apps Script y volver a crear tus atajos (iPhone y Android).')) return;
     settings.atajoUrl = '';
     settings.atajoClave = '';
+    settings.atajoCuentasHash = '';
     saveSettingsLS();
     renderAtajoEstado();
     logSecurityEvent('atajo_desactivado', 'Bandeja del atajo desactivada por el usuario');
@@ -3158,6 +3375,7 @@ function salida_(obj) {
   programarSync();
   // Se deja pintar la pantalla antes de mostrar la confirmación del Atajo.
   setTimeout(()=>cuandoDesbloqueada('quickadd', processQuickAdd), 60);
+  setTimeout(()=>cuandoDesbloqueada('nuevo', processNuevoMovimiento), 80);
   // Trae los movimientos que el atajo del iPhone dejó en la bandeja.
   importarBandeja({forzar:true, silencioso:true});
 })();

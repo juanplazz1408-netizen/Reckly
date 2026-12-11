@@ -233,6 +233,18 @@ Controles:
   - Máximo 20 movimientos nuevos por minuto (`CacheService`).
   - `doGet` ya no revela qué es la URL.
   - `leer` informa la versión. Si el script del usuario es anterior, Reckly le avisa que lo actualice.
+- **Versión 3 del script (botones rápidos en iPhone y Android):**
+  - **Lista de cuentas compartida.** Acciones `guardarCuentas` y `cuentas`. Reckly envía solo los nombres de las cuentas, y solo cuando cambian (compara un hash). Los atajos la leen para mostrar la lista, así que nadie escribe nombres a mano. Si la lista existe, `agregar` rechaza cuentas que no están en ella y guarda el nombre exacto. Máximo 200 cuentas de 60 caracteres, en `PropertiesService`.
+  - **Instalación automática en Android.** Acción `prepararImport` más `doGet?importar=<código>`. Reckly arma la configuración de HTTP Shortcuts, que incluye la URL y la clave. La bandeja la guarda en `CacheService` bajo un código aleatorio de 256 bits, y Reckly abre HTTP Shortcuts con ese enlace.
+    - El código es de **un solo uso**: se borra al entregarse.
+    - **Caduca en 10 minutos.**
+    - Un código inválido o ya usado recibe la misma respuesta genérica `{ok:true}`, que no revela nada.
+    - Es la única respuesta que el script da a una petición GET.
+    - **Riesgo residual:** durante esos 10 minutos, quien vea el enlace completo podría descargar la configuración. Ese enlace solo aparece en el propio teléfono, al tocar el botón.
+  - **Mensajes de error legibles.** Toda respuesta de error incluye `mensaje`, para que los atajos lo muestren en la notificación.
+- **El atajo de Android (HTTP Shortcuts) y el de iPhone (Atajos) guardan la clave de la bandeja** dentro de su configuración. Quien exporte o comparta ese atajo comparte la clave. Respuesta si pasa: "Desactivar botones rápidos", clave nueva y volver a crearlos.
+- **HTTP Shortcuts** es una app de terceros. La elección se basó en que es gratuita, de código abierto (licencia MIT, código revisable en GitHub), sin anuncios, y está en Google Play y F-Droid. Solo recibe el atajo de Reckly: no tiene acceso a Reckly ni a Google.
+- **Accesos directos del ícono (Android, `manifest.json` › `shortcuts`).** `?nuevo=egreso` y `?nuevo=ingreso` solo abren el formulario con el tipo elegido: no registran nada por sí solos. Se acepta exactamente esos dos valores, se limpian de la URL y, si la app está bloqueada, esperan al desbloqueo.
 - **Decisión deliberada: sin bloqueo por intentos fallidos.** Con 192 bits, adivinar la clave es inviable. En cambio, un bloqueo global permitiría a cualquiera que conozca la URL dejar sin servicio al dueño enviando claves falsas. Esto se comprobó en las pruebas y por eso se quitó.
 - **Validación en Reckly al importar**: cada fila pasa por las mismas funciones de la app (`safePositiveAmount`, `cleanText`, `safeDate`); solo se importan movimientos de cuentas que existen; las filas dañadas se descartan; las de una cuenta inexistente quedan en la bandeja y se avisa al usuario. El id de cada movimiento importado deriva del id de la fila, así que un mismo movimiento **nunca** se importa dos veces aunque falle la confirmación.
 - Los movimientos del Atajo **no** pasan la regla de "saldo suficiente": representan gastos que ya ocurrieron. Si una cuenta queda en negativo, Reckly lo avisa.
