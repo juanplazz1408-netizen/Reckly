@@ -108,6 +108,14 @@ Controles implementados en esa entrada, y obligatorios para cualquier futura:
 
 - **Validación por elemento al restaurar**: además de comprobar que las colecciones sean arrays, cada cuenta, movimiento, tarjeta y plan de cuotas importado pasa por **la misma función `sanitizeData()`** que valida los datos guardados en el dispositivo (no una versión paralela más permisiva). Se reconstruye campo por campo — se fuerza el tipo esperado (números como números, textos con longitud máxima, tipos de movimiento contra lista blanca), se descartan entradas malformadas, emojis, colores y frecuencias se comparan contra listas blancas, y se ignoran las claves peligrosas (`__proto__`, `constructor`, `prototype`) en `columnMap`. El `sheetId` de la copia solo se acepta si tiene formato válido. Un archivo bien formado por fuera pero corrupto o malicioso por dentro no puede introducir valores que rompan la app.
 - **Confirmación antes de borrar**: eliminar una cuenta o una tarjeta pide confirmación explícita indicando cuántos movimientos y pagos de cuotas se borrarán, porque no se puede deshacer.
+- **Eliminar un movimiento** (deslizando o desde su detalle) también pide confirmación, con el monto, la cuenta o tarjeta y lo que se borra con él:
+  - **Pagos de tarjeta:** el egreso de la cuenta y el pago de la tarjeta comparten `groupId` y se borran juntos, para que el saldo y el cupo no queden descuadrados.
+  - **Compras a cuotas:** se cancela el plan ligado (`compraId`).
+  - **Hoja de Google:** cada fila nueva de Movimientos lleva el id del movimiento en la columna G (oculta).
+    - Si la fila aún no se había subido, se saca de la cola.
+    - Si ya estaba en la hoja, se busca por ese id y se borra.
+    - Las filas de antes de existir la columna G no tienen id y no se tocan: no hay forma segura de identificarlas. Saldos igual refleja el saldo corregido.
+- **Respaldo de Chart.js:** si `vendor/chart.umd.min.js` no está publicado, la app carga esa misma versión desde cdnjs. La CSP solo permite esa URL exacta, y se exige el mismo hash SRI, así que un archivo distinto no se ejecuta.
 
 ### 5.1 Carga de configuración local (prototype pollution)
 

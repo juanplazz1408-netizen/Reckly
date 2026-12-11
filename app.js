@@ -538,7 +538,7 @@
       // capitalCuota = parte de cada cuota que es capital (libera cupo). Planes creados
       // antes de este campo lo reconstruyen a partir de la cuota y la tasa.
       const capitalCuota = Math.min(montoCuota, safePositiveAmount(p.capitalCuota) || capitalDesdeCuota(montoCuota, cuotasTotal, interesEA));
-      return [{id:cleanText(p.id,40) || uid(), tarjeta, cuenta, cuotasTotal, cuotasPagadas:Math.min(cuotasTotal,Math.max(0,Math.round(safeAmount(p.cuotasPagadas)))), montoCuota, capitalCuota, descripcion:cleanText(p.descripcion), interesEA, inicio:safeDate(p.inicio), proxima:safeDate(p.proxima), activo:!!p.activo}];
+      return [{id:cleanText(p.id,40) || uid(), tarjeta, cuenta, cuotasTotal, cuotasPagadas:Math.min(cuotasTotal,Math.max(0,Math.round(safeAmount(p.cuotasPagadas)))), montoCuota, capitalCuota, compraId:cleanText(p.compraId,40) || null, descripcion:cleanText(p.descripcion), interesEA, inicio:safeDate(p.inicio), proxima:safeDate(p.proxima), activo:!!p.activo}];
     }) : [];
     return {cuentas,movimientos,tarjetas,movimientosTC,planesCuotas};
   }
@@ -694,13 +694,7 @@
   }
 
   function renderDonutChart(){
-    if(typeof Chart === 'undefined'){
-      document.getElementById('donutChart').style.display = 'none';
-      const eb = document.getElementById('donutEmpty');
-      eb.style.display = 'block';
-      eb.textContent = 'No se pudo cargar el motor de gráficas (revisa tu conexión y refresca).';
-      return;
-    }
+    if(typeof Chart === 'undefined'){ sinMotorGraficas('donutChart', 'donutEmpty'); return; }
     const incluidas = data.cuentas.filter(c=>c.incluirTotal);
     const valores = incluidas.map(c=>Math.max(0, saldoCuenta(c.nombre)));
     const colores = incluidas.map((c,i)=> safeColor(c.color) || COLORS[i % COLORS.length]);
@@ -736,13 +730,7 @@
   }
 
   function renderLineChart(){
-    if(typeof Chart === 'undefined'){
-      document.getElementById('lineChart').style.display = 'none';
-      const eb = document.getElementById('lineEmpty');
-      eb.style.display = 'block';
-      eb.textContent = 'No se pudo cargar el motor de gráficas (revisa tu conexión y refresca).';
-      return;
-    }
+    if(typeof Chart === 'undefined'){ sinMotorGraficas('lineChart', 'lineEmpty'); return; }
     const canvas = document.getElementById('lineChart');
     const emptyBox = document.getElementById('lineEmpty');
     if(chartLine){ chartLine.destroy(); chartLine = null; }
@@ -778,6 +766,47 @@
           x: { ticks: { font:{size:10}, maxRotation:0, autoSkip:true, maxTicksLimit:6 }, grid: { display:false } }
         }
       }
+    });
+  }
+
+  // Chart.js se sirve desde vendor/chart.umd.min.js (con SRI). Si ese archivo no está
+  // publicado (por ejemplo, no se subió la carpeta vendor a GitHub), se carga la MISMA
+  // versión desde cdnjs con el MISMO hash de integridad: si el archivo del CDN no es
+  // idéntico byte a byte, el navegador se niega a ejecutarlo.
+  const CHART_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.5.1/chart.umd.min.js';
+  const CHART_SRI = 'sha512-WoViKhKD4qI2WruSZqv9+kvM4WfFhUMQCLN4QlDTt5aU56fLQy2gYoxWIqlEnXqJy/+Ac5q/hk1oWfqnMDhwMA==';
+  let chartCargando = null;
+  function asegurarChart(){
+    if(typeof Chart !== 'undefined') return Promise.resolve(true);
+    if(chartCargando) return chartCargando;
+    chartCargando = new Promise(resolve=>{
+      const s = document.createElement('script');
+      s.src = CHART_CDN;
+      s.integrity = CHART_SRI;
+      s.crossOrigin = 'anonymous';
+      s.referrerPolicy = 'no-referrer';
+      s.onload = ()=>resolve(typeof Chart !== 'undefined');
+      s.onerror = ()=>resolve(false);
+      document.head.appendChild(s);
+    }).then(ok=>{
+      if(ok){
+        logSecurityEvent('chart_respaldo', 'Chart.js cargado desde cdnjs (vendor/ no disponible)');
+        renderGraficas();
+        if(settings.tcActivado) renderGraficasTC();
+      }else{
+        chartCargando = null; // se reintenta en el próximo dibujo
+      }
+      return ok;
+    });
+    return chartCargando;
+  }
+  function sinMotorGraficas(canvasId, vacioId){
+    document.getElementById(canvasId).style.display = 'none';
+    const eb = document.getElementById(vacioId);
+    eb.style.display = 'block';
+    eb.textContent = 'Cargando gráficas…';
+    asegurarChart().then(ok=>{
+      if(!ok) eb.textContent = 'No se pudieron cargar las gráficas. Revisa tu conexión y toca 🔄.';
     });
   }
 
@@ -840,13 +869,7 @@
   }
 
   function renderDonutChartTC(){
-    if(typeof Chart === 'undefined'){
-      document.getElementById('donutChartTC').style.display = 'none';
-      const eb = document.getElementById('donutTCEmpty');
-      eb.style.display = 'block';
-      eb.textContent = 'No se pudo cargar el motor de gráficas (revisa tu conexión y refresca).';
-      return;
-    }
+    if(typeof Chart === 'undefined'){ sinMotorGraficas('donutChartTC', 'donutTCEmpty'); return; }
     const canvas = document.getElementById('donutChartTC');
     const emptyBox = document.getElementById('donutTCEmpty');
     if(chartDonutTC){ chartDonutTC.destroy(); chartDonutTC = null; }
@@ -880,13 +903,7 @@
   }
 
   function renderLineChartTC(){
-    if(typeof Chart === 'undefined'){
-      document.getElementById('lineChartTC').style.display = 'none';
-      const eb = document.getElementById('lineTCEmpty');
-      eb.style.display = 'block';
-      eb.textContent = 'No se pudo cargar el motor de gráficas (revisa tu conexión y refresca).';
-      return;
-    }
+    if(typeof Chart === 'undefined'){ sinMotorGraficas('lineChartTC', 'lineTCEmpty'); return; }
     const canvas = document.getElementById('lineChartTC');
     const emptyBox = document.getElementById('lineTCEmpty');
     if(chartLineTC){ chartLineTC.destroy(); chartLineTC = null; }
@@ -1085,7 +1102,7 @@
       save();
       nuevasCuenta.forEach(m=> encolarMovimientoSheet(m));
       nuevasTC.forEach(m=> encolarMovimientoSheet({
-        tipo: m.tipo, cuenta: 'TC: '+m.tarjeta, monto: m.monto,
+        id: m.id, tipo: m.tipo, cuenta: 'TC: '+m.tarjeta, monto: m.monto,
         descripcion: m.descripcion + ' · Cuenta origen: ' + m.cuentaRelacionada,
         fecha: m.fecha
       }));
@@ -1151,14 +1168,14 @@
         listTC.innerHTML = recientesTC.map(m=>{
           const cls = m.tipo==='Pago' ? 'in':'out';
           const sign = m.tipo==='Pago' ? '+':'−';
-          return `<div class="mov-item">
+          return `<div class="mov-swipe" data-origen="tc" data-id="${escapeHtml(m.id)}"><button class="mov-del" tabindex="-1" aria-label="Eliminar movimiento"><span>🗑 Eliminar</span><span>Eliminar 🗑</span></button><div class="mov-item" role="button" tabindex="0">
             <div class="mov-icon ${cls}">${m.tipo==='Pago'?'↑':'↓'}</div>
             <div class="mov-mid">
               <div class="mov-desc">${escapeHtml(m.descripcion) || m.tipo}</div>
               <div class="mov-meta">${escapeHtml(m.tarjeta)} · ${escapeHtml(m.fechaLabel)}</div>
             </div>
             <div class="mov-amt ${cls} num">${settings.ocultar?'••••':(sign+' '+Math.round(m.monto).toLocaleString('es-CO'))}</div>
-          </div>`;
+          </div></div>`;
         }).join('');
       }
     }
@@ -1218,14 +1235,14 @@
       list.innerHTML = recientes.map(m=>{
         const cls = m.tipo==='Ingreso' ? 'in':'out';
         const sign = m.tipo==='Ingreso' ? '+':'−';
-        return `<div class="mov-item">
+        return `<div class="mov-swipe" data-origen="cuenta" data-id="${escapeHtml(m.id)}"><button class="mov-del" tabindex="-1" aria-label="Eliminar movimiento"><span>🗑 Eliminar</span><span>Eliminar 🗑</span></button><div class="mov-item" role="button" tabindex="0">
           <div class="mov-icon ${cls}">${m.tipo==='Ingreso'?'↑':'↓'}</div>
           <div class="mov-mid">
             <div class="mov-desc">${escapeHtml(m.descripcion) || m.tipo}</div>
             <div class="mov-meta">${escapeHtml(m.cuenta)} · ${escapeHtml(m.fechaLabel)}${m.categoria?' · '+escapeHtml(m.categoria):''}</div>
           </div>
           <div class="mov-amt ${cls} num">${settings.ocultar?'••••':(sign+' '+Math.round(m.monto).toLocaleString('es-CO'))}</div>
-        </div>`;
+        </div></div>`;
       }).join('');
     }
 
@@ -2550,7 +2567,7 @@ showToast(r.mensaje);
     const m = { id: uid(), tipo, tarjeta, monto, descripcion: descripcion||'', cuentaRelacionada: cuentaRelacionada||null, groupId: groupId||null, fecha: now.toISOString(), fechaLabel: todayLabel() };
     data.movimientosTC.push(m);
     save();
-    encolarMovimientoSheet({ tipo: m.tipo, cuenta: 'TC: '+tarjeta, monto: m.monto,
+    encolarMovimientoSheet({ id: m.id, tipo: m.tipo, cuenta: 'TC: '+tarjeta, monto: m.monto,
       descripcion: m.descripcion + (cuentaRelacionada ? ' · Cuenta origen: '+cuentaRelacionada : ''),
       fecha: m.fecha });
     render();
@@ -2674,7 +2691,9 @@ showToast(r.mensaje);
       };
     }
 
-    registrarMovimientoTC('Compra', tarjeta, monto, descripcion, null);
+    const compra = registrarMovimientoTC('Compra', tarjeta, monto, descripcion, null);
+    // Se liga el plan a su compra: si la compra se elimina, también se cancelan sus cuotas.
+    if(plan) plan.compraId = compra.id;
 
     if(plan){
       const cuotas = plan.cuotasTotal;
@@ -2686,6 +2705,172 @@ showToast(r.mensaje);
     }
     toggleOverlay('overlayMovTC', false);
   };
+
+  // ---------- Eliminar movimientos (cuentas y tarjetas) ----------
+  // El saldo de cada cuenta y el cupo de cada tarjeta se calculan sumando sus
+  // movimientos, así que al borrar uno el saldo se corrige solo.
+  // Movimientos ligados (mismo groupId): el pago de una tarjeta crea un egreso en la
+  // cuenta y un pago en la tarjeta. Se borran juntos para que nada quede descuadrado.
+  function relacionadosDe(origen, m){
+    const cuenta = [], tc = [];
+    (origen === 'tc' ? tc : cuenta).push(m);
+    if(m.groupId){
+      data.movimientos.forEach(x=>{ if(x.groupId === m.groupId && !cuenta.includes(x)) cuenta.push(x); });
+      data.movimientosTC.forEach(x=>{ if(x.groupId === m.groupId && !tc.includes(x)) tc.push(x); });
+    }
+    // Compra a cuotas: el plan que nació con esta compra se cancela con ella.
+    const plan = (origen === 'tc' && m.tipo === 'Compra') ? data.planesCuotas.find(p=>p.compraId === m.id) || null : null;
+    return { cuenta, tc, plan };
+  }
+  function buscarMovimiento(origen, id){
+    return (origen === 'tc' ? data.movimientosTC : data.movimientos).find(x=>x.id === id) || null;
+  }
+  function eliminarMovimiento(origen, id){
+    const m = buscarMovimiento(origen, id);
+    if(!m) return false;
+    const rel = relacionadosDe(origen, m);
+    const donde = origen === 'tc' ? 'la tarjeta ' + m.tarjeta : 'la cuenta ' + m.cuenta;
+    let aviso = `¿Eliminar este ${m.tipo.toLowerCase()} de ${fmt(m.monto)} en ${donde}?`;
+    if(m.descripcion) aviso += `\n“${m.descripcion}”`;
+    const ligados = rel.cuenta.length + rel.tc.length - 1;
+    if(ligados > 0) aviso += `\n\nEstá ligado a ${ligados === 1 ? 'otro movimiento' : ligados + ' movimientos'} (pago de tarjeta): también se eliminará, para que la cuenta y la tarjeta queden cuadradas.`;
+    if(rel.plan && rel.plan.activo && rel.plan.cuotasPagadas < rel.plan.cuotasTotal){
+      aviso += `\n\nTambién se cancelarán las ${rel.plan.cuotasTotal - rel.plan.cuotasPagadas} cuota(s) automáticas que faltan de esta compra.`;
+    }
+    aviso += origen === 'tc' ? '\n\nEl cupo disponible se ajusta solo.' : '\n\nEl saldo se ajusta solo.';
+    aviso += ' No se puede deshacer.';
+    if(!confirm(aviso)) return false;
+
+    const idsCuenta = new Set(rel.cuenta.map(x=>x.id));
+    const idsTC = new Set(rel.tc.map(x=>x.id));
+    data.movimientos = data.movimientos.filter(x=>!idsCuenta.has(x.id));
+    data.movimientosTC = data.movimientosTC.filter(x=>!idsTC.has(x.id));
+    if(rel.plan) data.planesCuotas = data.planesCuotas.filter(p=>p !== rel.plan);
+    save();
+    // También fuera de la hoja de Google (o de la cola, si aún no se había subido).
+    [...idsCuenta, ...idsTC].forEach(quitarDeSheet);
+    saldosPendiente = true;
+    savePendingRows();
+    render();
+    programarSync();
+    const total = idsCuenta.size + idsTC.size;
+    logSecurityEvent('movimiento_eliminado', total + ' movimiento(s)');
+    showToast(total > 1 ? `🗑 ${total} movimientos eliminados` : '🗑 Movimiento eliminado');
+    return true;
+  }
+
+  // ---------- Detalle de un movimiento (al tocarlo) ----------
+  let detalleActual = null;
+  function abrirDetalleMovimiento(origen, id){
+    const m = buscarMovimiento(origen, id);
+    if(!m) return;
+    detalleActual = { origen, id };
+    const esEntrada = m.tipo === 'Ingreso' || m.tipo === 'Pago';
+    document.getElementById('detTitulo').textContent = m.tipo + (origen === 'tc' ? ' de tarjeta' : '');
+    const monto = document.getElementById('detMonto');
+    monto.textContent = settings.ocultar ? '••••' : (esEntrada ? '+ ' : '− ') + fmt(m.monto);
+    monto.className = 'det-monto num ' + (esEntrada ? 'in' : 'out');
+    const filas = [
+      [origen === 'tc' ? 'Tarjeta' : 'Cuenta', origen === 'tc' ? m.tarjeta : m.cuenta],
+      ['Fecha', new Date(m.fecha).toLocaleString('es-CO', {day:'2-digit', month:'long', year:'numeric', hour:'2-digit', minute:'2-digit'})],
+      ['Categoría', m.categoria || ''],
+      ['Descripción', m.descripcion || ''],
+      ['Cuenta origen', m.cuentaRelacionada || '']
+    ].filter(f=>f[1]);
+    const box = document.getElementById('detFilas');
+    box.textContent = '';
+    filas.forEach(([k, v])=>{
+      const row = document.createElement('div'); row.className = 'det-fila';
+      const a = document.createElement('span'); a.textContent = k;
+      const b = document.createElement('span'); b.textContent = v;
+      row.append(a, b); box.appendChild(row);
+    });
+    const rel = relacionadosDe(origen, m);
+    const ligados = rel.cuenta.length + rel.tc.length - 1;
+    document.getElementById('detNota').textContent = ligados > 0
+      ? 'Este movimiento está ligado a un pago de tarjeta: si lo eliminas, también se elimina su pareja.'
+      : 'Consejo: también puedes deslizar el movimiento hacia un lado para eliminarlo.';
+    toggleOverlay('overlayMovDetalle', true);
+  }
+  document.getElementById('detCerrar').onclick = ()=>toggleOverlay('overlayMovDetalle', false);
+  document.getElementById('detEliminar').onclick = ()=>{
+    if(!detalleActual) return;
+    if(eliminarMovimiento(detalleActual.origen, detalleActual.id)){
+      toggleOverlay('overlayMovDetalle', false);
+      detalleActual = null;
+    }
+  };
+
+  // ---------- Deslizar para eliminar ----------
+  // Deslizar un movimiento a la izquierda o a la derecha deja ver el botón rojo
+  // "Eliminar". Con touch-action: pan-y el desplazamiento vertical sigue siendo nativo
+  // y el gesto horizontal no cambia de página. Funciona con dedo y con mouse.
+  function activarDeslizar(lista){
+    if(!lista) return;
+    const ABIERTO = 118, UMBRAL = 56, MAX = 150;
+    let act = null, abierto = null, ultimoArrastre = 0;
+    const mover = (w, x)=>{ w.querySelector('.mov-item').style.transform = x ? `translateX(${x}px)` : ''; };
+    const cerrar = w=>{ if(!w) return; mover(w, 0); w.classList.remove('abierto'); delete w.dataset.offset; if(abierto === w) abierto = null; };
+    lista.addEventListener('pointerdown', ev=>{
+      const item = ev.target.closest('.mov-item');
+      if(!item || ev.button > 0) return;
+      const w = item.parentElement;
+      if(abierto && abierto !== w) cerrar(abierto);
+      act = { w, item, x0: ev.clientX, y0: ev.clientY, dx: 0, base: Number(w.dataset.offset) || 0, horizontal: null, pid: ev.pointerId };
+    });
+    lista.addEventListener('pointermove', ev=>{
+      if(!act || ev.pointerId !== act.pid) return;
+      const dx = ev.clientX - act.x0, dy = ev.clientY - act.y0;
+      if(act.horizontal === null){
+        if(Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        act.horizontal = Math.abs(dx) > Math.abs(dy);
+        if(!act.horizontal){ act = null; return; }
+        act.w.classList.add('arrastrando');
+        try{ act.item.setPointerCapture(ev.pointerId); }catch(e){}
+      }
+      act.dx = dx;
+      mover(act.w, Math.max(-MAX, Math.min(MAX, act.base + dx)));
+    });
+    const soltar = ev=>{
+      if(!act || ev.pointerId !== act.pid) return;
+      const a = act; act = null;
+      a.w.classList.remove('arrastrando');
+      if(!a.horizontal) return;
+      ultimoArrastre = Date.now();
+      const x = a.base + a.dx;
+      if(Math.abs(x) > UMBRAL){
+        const off = x > 0 ? ABIERTO : -ABIERTO;
+        a.w.dataset.offset = String(off);
+        a.w.classList.add('abierto');
+        mover(a.w, off);
+        abierto = a.w;
+      } else {
+        cerrar(a.w);
+      }
+    };
+    lista.addEventListener('pointerup', soltar);
+    lista.addEventListener('pointercancel', soltar);
+    lista.addEventListener('click', ev=>{
+      const w = ev.target.closest('.mov-swipe');
+      if(!w) return;
+      if(ev.target.closest('.mov-del')){
+        if(eliminarMovimiento(w.dataset.origen, w.dataset.id)) abierto = null; else cerrar(w);
+        return;
+      }
+      if(Date.now() - ultimoArrastre < 350) return; // fue un arrastre, no un toque
+      if(w.classList.contains('abierto')){ cerrar(w); return; }
+      abrirDetalleMovimiento(w.dataset.origen, w.dataset.id);
+    });
+    lista.addEventListener('keydown', ev=>{
+      if(ev.key !== 'Enter' && ev.key !== ' ') return;
+      const w = ev.target.closest('.mov-swipe');
+      if(!w) return;
+      ev.preventDefault();
+      abrirDetalleMovimiento(w.dataset.origen, w.dataset.id);
+    });
+  }
+  activarDeslizar(document.getElementById('movList'));
+  activarDeslizar(document.getElementById('movListTC'));
 
   // ---------- Google Sheets ----------
   // Diseño de la sincronización:
@@ -2701,6 +2886,8 @@ showToast(r.mensaje);
   //   la línea de estado lo indica y un toque la vuelve a pedir.
   const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
   let pendingRows = [];
+  let pendingBorrar = [];
+  const MOV_ID_RE = /^[A-Za-z0-9]{1,40}$/;
   let saldosPendiente = false;
   let syncEnCurso = false;
   let estiloIntentadoEnSesion = false;
@@ -2715,19 +2902,27 @@ showToast(r.mensaje);
     const v = readJson(localStorage.getItem(PENDING_KEY));
     const rows = v && typeof v === 'object' && !Array.isArray(v) ? v.rows : v;
     saldosPendiente = !!(v && v.saldos);
+    // Ids de movimientos eliminados que hay que quitar también de la hoja.
+    pendingBorrar = (v && Array.isArray(v.borrar) ? v.borrar : []).map(String).filter(id=>MOV_ID_RE.test(id)).slice(-1000);
     if(!Array.isArray(rows)) return [];
-    return rows.filter(r=>Array.isArray(r) && r.length === 6).slice(-MAX_RECORDS).map(r=>r.map((x,i)=>{
-      if(i === 2) return safeAmount(x);
-      return sheetSafe(cleanText(String(x === null || x === undefined ? '' : x), 300));
-    }));
+    // Filas de 6 columnas (versiones anteriores, sin id) o de 7 (con id en la columna G).
+    return rows.filter(r=>Array.isArray(r) && (r.length === 6 || r.length === 7)).slice(-MAX_RECORDS).map(r=>{
+      const fila = r.slice(0, 6).map((x,i)=>{
+        if(i === 2) return safeAmount(x);
+        return sheetSafe(cleanText(String(x === null || x === undefined ? '' : x), 300));
+      });
+      fila.push(MOV_ID_RE.test(String(r[6] || '')) ? String(r[6]) : '');
+      return fila;
+    });
   }
   function savePendingRows(){
-    try{ localStorage.setItem(PENDING_KEY, JSON.stringify({rows: pendingRows, saldos: saldosPendiente})); }catch(e){}
+    try{ localStorage.setItem(PENDING_KEY, JSON.stringify({rows: pendingRows, saldos: saldosPendiente, borrar: pendingBorrar})); }catch(e){}
   }
   function encolarMovimientoSheet(m){
     pendingRows.push([
       fechaHoraSheets(new Date(m.fecha)), m.tipo, m.monto,
-      sheetSafe(m.cuenta), sheetSafe(m.descripcion||''), sheetSafe(m.categoria||'')
+      sheetSafe(m.cuenta), sheetSafe(m.descripcion||''), sheetSafe(m.categoria||''),
+      MOV_ID_RE.test(String(m.id || '')) ? String(m.id) : ''
     ]);
     if(pendingRows.length > MAX_RECORDS && !syncEnCurso) pendingRows.splice(0, pendingRows.length - MAX_RECORDS);
     saldosPendiente = true;
@@ -2739,7 +2934,17 @@ showToast(r.mensaje);
     programarSync();
   }
   function syncHabilitado(){ return !!settings.syncActivo && !!settings.sheetId; }
-  function hayAlgoQueSubir(){ return pendingRows.length > 0 || saldosPendiente || !!settings.saldosHeaderDirty; }
+  function hayAlgoQueSubir(){ return pendingRows.length > 0 || pendingBorrar.length > 0 || saldosPendiente || !!settings.saldosHeaderDirty; }
+
+  // Quita un movimiento eliminado de la hoja: si aún no se había subido, basta con
+  // sacarlo de la cola; si ya está en la hoja, se anota su id para borrar su fila.
+  function quitarDeSheet(id){
+    if(!MOV_ID_RE.test(String(id || ''))) return;
+    const i = pendingRows.findIndex(r=>r[6] === id);
+    // Durante una subida no se toca la cola (se desordenaría el lote en curso).
+    if(i >= 0 && !syncEnCurso){ pendingRows.splice(i, 1); return; }
+    if(!pendingBorrar.includes(id)) pendingBorrar.push(id);
+  }
 
   function programarSync(){
     if(!settings.syncActivo || !hayAlgoQueSubir()) return Promise.resolve();
@@ -3108,6 +3313,9 @@ showToast(r.mensaje);
       xlReglaColor(xlRango(gridMov, 1, null, 2, 3), esIngreso, { color: XL.menta, bold: true }),
       xlColWidth(gridMov, 0, 1, 165), xlColWidth(gridMov, 1, 2, 100), xlColWidth(gridMov, 2, 3, 130),
       xlColWidth(gridMov, 3, 4, 180), xlColWidth(gridMov, 4, 5, 320), xlColWidth(gridMov, 5, 6, 200),
+      // Columna G: id interno de cada movimiento (oculta; la usa Reckly para poder borrar filas).
+      xlFormato(xlRango(gridMov, 0, null, 6, 7), { size: 8, color: XL.gris }),
+      { updateDimensionProperties: { range: { sheetId: gridMov, dimension: 'COLUMNS', startIndex: 6, endIndex: 7 }, properties: { hiddenByUser: true }, fields: 'hiddenByUser' } },
       // Filtros en el encabezado para buscar por tipo, cuenta o categoría.
       { setBasicFilter: { filter: { range: xlRango(gridMov, 0, null, 0, 6) } } },
 
@@ -3170,8 +3378,9 @@ showToast(r.mensaje);
     return { gridMov: mov.properties.sheetId, gridSaldos: sal.properties.sheetId };
   }
 
-  const ESTILO_HOJA_VERSION = 6;
-  const ENCABEZADO_MOV = ['Fecha','Tipo','Monto','Cuenta','Descripción','Categoría'];
+  const ESTILO_HOJA_VERSION = 7;
+  // La columna G (oculta) guarda el id de cada movimiento: permite borrarlo también de la hoja.
+  const ENCABEZADO_MOV = ['Fecha','Tipo','Monto','Cuenta','Descripción','Categoría','ID'];
 
   function olvidarHoja(){
     settings.sheetId = '';
@@ -3196,7 +3405,7 @@ showToast(r.mensaje);
           settings.gridMov = ids.gridMov;
           settings.gridSaldos = ids.gridSaldos;
           // Asegura el encabezado "Categoría" en hojas creadas antes de esta función.
-          await sheetsFetch(token, `${SHEETS_API}/${settings.sheetId}/values/Movimientos!A1:F1?valueInputOption=RAW`, {
+          await sheetsFetch(token, `${SHEETS_API}/${settings.sheetId}/values/Movimientos!A1:G1?valueInputOption=RAW`, {
             method:'PUT', body: JSON.stringify({values:[ENCABEZADO_MOV]})
           });
           await aplicarFormatoHoja(token, settings.sheetId, ids.gridMov, ids.gridSaldos);
@@ -3226,7 +3435,7 @@ showToast(r.mensaje);
     settings.gridSaldos = sal ? sal.properties.sheetId : undefined;
     settings.saldosHeaderDirty = true;
     saveSettingsLS();
-    await sheetsFetch(token, `${SHEETS_API}/${settings.sheetId}/values/Movimientos!A1:F1?valueInputOption=RAW`, {
+    await sheetsFetch(token, `${SHEETS_API}/${settings.sheetId}/values/Movimientos!A1:G1?valueInputOption=RAW`, {
       method:'PUT', body: JSON.stringify({values:[ENCABEZADO_MOV]})
     });
     estiloIntentadoEnSesion = true;
@@ -3309,10 +3518,30 @@ showToast(r.mensaje);
     });
   }
 
+  // Busca en la columna G (id) las filas de los movimientos eliminados y las borra.
+  // Las filas de antes de existir esa columna no tienen id y no se pueden ubicar con
+  // seguridad: se dejan, pero la hoja Saldos sí refleja el saldo corregido.
+  async function borrarFilasSheet(token, sheetId){
+    const objetivo = new Set(pendingBorrar);
+    const gid = Number.isInteger(settings.gridMov) ? settings.gridMov : (await obtenerGridIds(token, sheetId)).gridMov;
+    const j = await sheetsFetch(token, `${SHEETS_API}/${sheetId}/values/Movimientos!G:G?majorDimension=COLUMNS`);
+    const col = (Array.isArray(j.values) && Array.isArray(j.values[0])) ? j.values[0] : [];
+    const filas = [];
+    col.forEach((v, i)=>{ if(i > 0 && objetivo.has(String(v))) filas.push(i); });
+    filas.sort((a, b)=>b - a); // de abajo hacia arriba, para no correr los índices
+    if(filas.length){
+      await sheetsBatchUpdate(token, sheetId, filas.map(i=>({ deleteDimension: { range: { sheetId: gid, dimension: 'ROWS', startIndex: i, endIndex: i + 1 } } })));
+    }
+    pendingBorrar = pendingBorrar.filter(id=>!objetivo.has(id));
+    saldosPendiente = true;
+    savePendingRows();
+    if(filas.length) logSecurityEvent('movimiento_eliminado_hoja', filas.length + ' fila(s) borradas de la hoja');
+  }
+
   async function subirPendientes(token, sheetId){
     while(pendingRows.length){
       const lote = pendingRows.slice(0, 500);
-      await sheetsFetch(token, `${SHEETS_API}/${sheetId}/values/Movimientos!A:F:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, {
+      await sheetsFetch(token, `${SHEETS_API}/${sheetId}/values/Movimientos!A:G:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, {
         method:'POST', body: JSON.stringify({values: lote})
       });
       // Solo se quitan de la cola después de que Google confirmó que los recibió.
@@ -3321,6 +3550,7 @@ showToast(r.mensaje);
       savePendingRows();
       renderSyncStatus();
     }
+    if(pendingBorrar.length) await borrarFilasSheet(token, sheetId);
     if(saldosPendiente || settings.saldosHeaderDirty){
       await appendSaldosRow(token, sheetId);
       saldosPendiente = false;
