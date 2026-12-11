@@ -47,21 +47,30 @@
   }
   .num{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; font-variant-numeric:tabular-nums; font-feature-settings:'tnum' 1;}
 
-  header.top{display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; gap:8px;}
+  /* iPhone (barra de estado transparente): franja fija detrás de la hora y la batería,
+     del color del fondo, para que el contenido no pase "cortado" por debajo del reloj. */
+  .barra-estado{position:fixed; top:0; left:0; right:0; height:env(safe-area-inset-top, 0px); background:var(--paper); z-index:45; pointer-events:none;}
+  /* Encabezado fijo con fondo sólido (sin desenfoques): logo y botones siempre nítidos.
+     Al desplazarse aparece solo una línea fina debajo. */
+  header.top{display:flex; align-items:center; justify-content:space-between; gap:8px;
+    position:sticky; top:env(safe-area-inset-top, 0px); z-index:44; background:var(--paper);
+    margin:-12px -14px 12px; padding:12px 14px 10px; transition:box-shadow .2s ease;}
+  header.top.con-linea{box-shadow:0 1px 0 var(--line);}
   header.top .brand{display:flex; align-items:center; gap:8px;}
-  header.top .brand-badge{width:28px; height:28px; border-radius:8px; background:var(--ink); display:flex; align-items:center; justify-content:center; font-size:13px; color:var(--mint); font-weight:800; flex-shrink:0;}
+  header.top .brand-badge{width:32px; height:32px; border-radius:10px; background:var(--ink); display:flex; align-items:center; justify-content:center; font-size:15px; line-height:1; color:var(--mint); font-weight:800; flex-shrink:0;}
   header.top h1{font-size:16px; font-weight:800; letter-spacing:-.01em; color:var(--ink); margin:0;}
   /* Botones del encabezado: iconos de línea propios (SVG), mismo trazo y tamaño en
      cualquier teléfono, color tinta suave, sombra muy leve y respuesta táctil. */
   .icon-btn{
     position:relative; width:40px; height:40px; padding:0; border-radius:13px;
-    border:1px solid rgba(21,34,56,.07); background:var(--card); color:var(--ink-soft);
+    border:1px solid var(--line); background:var(--card); color:var(--ink-soft);
     display:flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0;
-    box-shadow:0 1px 2px rgba(21,34,56,.05), 0 6px 14px -8px rgba(21,34,56,.18);
+    box-shadow:0 1px 1px rgba(21,34,56,.05);
+    -webkit-appearance:none; appearance:none; -webkit-tap-highlight-color:transparent;
     transition:transform .12s ease, background-color .15s ease, color .15s ease, border-color .15s ease, box-shadow .15s ease;
   }
   .icon-btn svg{width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round; pointer-events:none;}
-  .icon-btn:active{transform:scale(.93); background:var(--paper); box-shadow:0 1px 2px rgba(21,34,56,.06);}
+  .icon-btn:active{transform:scale(.93); background:var(--paper); box-shadow:none;}
   .icon-btn:focus-visible{outline:2px solid var(--mint-deep); outline-offset:2px;}
   @media (hover:hover){ .icon-btn:hover{color:var(--ink); border-color:rgba(21,34,56,.14);} }
   .icon-btn.girando svg{animation:icono-girar .7s cubic-bezier(.4,0,.2,1);}
@@ -278,6 +287,7 @@
 </style>
 </head>
 <body>
+<div class="barra-estado" aria-hidden="true"></div>
 
 <div class="app" id="app">
   <header class="top">
@@ -437,7 +447,7 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-06</div>
+    <div style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-07</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>

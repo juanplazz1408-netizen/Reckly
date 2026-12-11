@@ -1580,6 +1580,15 @@
   };
 
   // ---------- Refrescar / TC toggle en el header ----------
+  // Encabezado fijo: una línea fina aparece debajo solo cuando hay contenido desplazado.
+  (function(){
+    const header = document.querySelector('header.top');
+    if(!header) return;
+    const actualizar = ()=> header.classList.toggle('con-linea', window.scrollY > 4);
+    window.addEventListener('scroll', actualizar, { passive: true });
+    actualizar();
+  })();
+
   document.getElementById('btnRefresh').onclick = ()=>{
     // Giro breve del icono como respuesta visual al toque.
     const btnR = document.getElementById('btnRefresh');
