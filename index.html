@@ -112,7 +112,6 @@
   .mov-swipe.arrastrando .mov-item{transition:none;}
   .mov-del{position:absolute; inset:1px; border:none; border-radius:13px; background:var(--down); color:#fff; font-size:12.5px; font-weight:700; display:flex; align-items:center; justify-content:space-between; padding:0 14px; cursor:pointer; visibility:hidden; white-space:nowrap;}
   .mov-swipe.arrastrando .mov-del, .mov-swipe.abierto .mov-del{visibility:visible;}
-  .hint-deslizar{font-size:10px; font-weight:600; letter-spacing:0; text-transform:none; color:var(--ink-soft); opacity:.75;}
   .det-monto{font-size:28px; font-weight:800; margin:-4px 0 14px;}
   .det-monto.in{color:var(--up);} .det-monto.out{color:var(--down);}
   .det-filas{background:var(--card); border:1px solid var(--line); border-radius:12px; padding:2px 12px;}
@@ -335,7 +334,7 @@
         <div class="section-title">Cuentas</div>
         <div class="cuentas" id="cuentasGrid"></div>
 
-        <div class="section-title">Movimientos recientes <span class="hint-deslizar">desliza para eliminar</span></div>
+        <div class="section-title">Movimientos recientes</div>
         <div class="mov-list" id="movList"></div>
 
         <button class="tc-activate-link" id="btnActivarTC" style="display:none;">💳 ¿Usas tarjetas de crédito? Actívalas aquí</button>
@@ -356,7 +355,7 @@
         <div class="section-title">Tarjetas de crédito</div>
         <div class="cuentas" id="tarjetasGrid"></div>
 
-        <div class="section-title">Movimientos recientes <span class="hint-deslizar">desliza para eliminar</span></div>
+        <div class="section-title">Movimientos recientes</div>
         <div class="mov-list" id="movListTC"></div>
       </div>
 
@@ -414,7 +413,7 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-03</div>
+    <div style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-04</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>

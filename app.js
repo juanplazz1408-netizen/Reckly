@@ -3292,6 +3292,17 @@ showToast(r.mensaje);
     const esIngreso = '=OR($B2="Ingreso",$B2="Pago")';
     const bandeja = hojas.find(s=>s.properties && s.properties.title === 'Bandeja');
 
+    // Google interpreta las fórmulas con el idioma regional de la hoja: en español
+    // (es_CO) separa argumentos con ";" y las fórmulas con "," daban "Error de análisis".
+    // Por eso las fórmulas se escriben con la hoja en inglés y, EN EL MISMO PAQUETE
+    // (que Google aplica completo o nada), se devuelve a español. Quedan guardadas y
+    // Google las muestra en español; la hoja nunca queda en inglés.
+    const conFormulasEnIngles = reqs=>[
+      { updateSpreadsheetProperties: { properties: { locale: 'en_US' }, fields: 'locale' } },
+      ...reqs,
+      { updateSpreadsheetProperties: { properties: { locale: 'es_CO' }, fields: 'locale' } }
+    ];
+
     // El diseño se aplica por PARTES independientes: si Google rechaza una, las demás
     // se aplican igual (antes un solo valor inválido dejaba toda la hoja sin diseño).
     const partes = [
@@ -3317,13 +3328,13 @@ showToast(r.mensaje);
         xlColWidth(gridMov, 3, 4, 180), xlColWidth(gridMov, 4, 5, 320), xlColWidth(gridMov, 5, 6, 200)
       ]],
       ['Movimientos: franjas', [ xlBanda(gridMov, 6) ]],
-      ['Movimientos: colores por tipo', [
+      ['Movimientos: colores por tipo', conFormulasEnIngles([
         // Tipo como "etiqueta" de color y monto en verde o coral según el tipo.
         xlReglaColor(xlRango(gridMov, 1, null, 1, 2), esEgreso, { color: XL.rojoTexto, bg: XL.rojoClaro, bold: true }),
         xlReglaColor(xlRango(gridMov, 1, null, 1, 2), esIngreso, { color: XL.mentaTexto, bg: XL.mentaClara, bold: true }),
         xlReglaColor(xlRango(gridMov, 1, null, 2, 3), esEgreso, { color: XL.rojo, bold: true }),
         xlReglaColor(xlRango(gridMov, 1, null, 2, 3), esIngreso, { color: XL.menta, bold: true })
-      ]],
+      ])],
       ['Movimientos: columna ID oculta', [
         // Columna G: id interno de cada movimiento (oculta; la usa Reckly para poder borrar filas).
         xlFormato(xlRango(gridMov, 1, null, 6, 7), { size: 8, color: XL.gris }),
@@ -3369,7 +3380,7 @@ showToast(r.mensaje);
     if(previo) reqR.push({ deleteSheet: { sheetId: previo.properties.sheetId } });
     reqR.push({ addSheet: { properties: { sheetId: idR, title: 'Resumen', index: 0,
       gridProperties: { rowCount: 70, columnCount: 10, hideGridlines: true }, tabColorStyle: { rgbColor: XL.menta } } } });
-    partes.push(['Resumen', reqR.concat(solicitudesResumen(idR, gridSaldos))]);
+    partes.push(['Resumen', conFormulasEnIngles(reqR.concat(solicitudesResumen(idR, gridSaldos)))]);
 
     // Tema de la hoja (fuente y colores de acento de Reckly, también en las gráficas).
     const par = (tipo, hex)=>({ colorType: tipo, color: { rgbColor: xlRgb(hex) } });
@@ -3402,7 +3413,7 @@ showToast(r.mensaje);
     return { gridMov: mov.properties.sheetId, gridSaldos: sal.properties.sheetId };
   }
 
-  const ESTILO_HOJA_VERSION = 8;
+  const ESTILO_HOJA_VERSION = 9;
   let ultimoErrorFormato = '';
   // La columna G (oculta) guarda el id de cada movimiento: permite borrarlo también de la hoja.
   const ENCABEZADO_MOV = ['Fecha','Tipo','Monto','Cuenta','Descripción','Categoría','ID'];
