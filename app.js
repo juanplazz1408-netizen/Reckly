@@ -109,6 +109,7 @@
   // Iconos de línea para mostrar/ocultar saldos (mismo estilo que el encabezado).
   const ICONO_OJO = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>';
   const ICONO_OJO_OFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.6 5.6A9.7 9.7 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.6 3.4"/><path d="M6.4 6.9C3.9 8.6 2.5 12 2.5 12s3.5 6.5 9.5 6.5a9.3 9.3 0 0 0 4.9-1.4"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/></svg>';
+  const ICONO_LAPIZ = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
   const ICONO_PAPELERA = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4h6v3"/></svg>';
   function pintarOjo(btn, oculto){
     btn.innerHTML = oculto ? ICONO_OJO_OFF : ICONO_OJO;
@@ -1467,7 +1468,7 @@
         listTC.innerHTML = recientesTC.map(m=>{
           const cls = m.tipo==='Pago' ? 'in':'out';
           const sign = m.tipo==='Pago' ? '+':'−';
-          return `<div class="mov-swipe" data-origen="tc" data-id="${escapeHtml(m.id)}"><button class="mov-del" tabindex="-1" aria-label="Eliminar movimiento"><span class="mov-del-lbl">${ICONO_PAPELERA}<span>Eliminar</span></span></button><div class="mov-item" role="button" tabindex="0">
+          return `<div class="mov-swipe" data-origen="tc" data-id="${escapeHtml(m.id)}"><button class="mov-edit" tabindex="-1" aria-label="Editar movimiento"><span class="mov-edit-lbl">${ICONO_LAPIZ}<span>Editar</span></span></button><button class="mov-del" tabindex="-1" aria-label="Eliminar movimiento"><span class="mov-del-lbl">${ICONO_PAPELERA}<span>Eliminar</span></span></button><div class="mov-item" role="button" tabindex="0">
             <div class="mov-icon ${cls}">${m.tipo==='Pago'?'↑':'↓'}</div>
             <div class="mov-mid">
               <div class="mov-desc">${escapeHtml(m.descripcion) || m.tipo}</div>
@@ -1536,7 +1537,7 @@
       list.innerHTML = recientes.map(m=>{
         const cls = m.tipo==='Ingreso' ? 'in':'out';
         const sign = m.tipo==='Ingreso' ? '+':'−';
-        return `<div class="mov-swipe" data-origen="cuenta" data-id="${escapeHtml(m.id)}"><button class="mov-del" tabindex="-1" aria-label="Eliminar movimiento"><span class="mov-del-lbl">${ICONO_PAPELERA}<span>Eliminar</span></span></button><div class="mov-item" role="button" tabindex="0">
+        return `<div class="mov-swipe" data-origen="cuenta" data-id="${escapeHtml(m.id)}"><button class="mov-edit" tabindex="-1" aria-label="Editar movimiento"><span class="mov-edit-lbl">${ICONO_LAPIZ}<span>Editar</span></span></button><button class="mov-del" tabindex="-1" aria-label="Eliminar movimiento"><span class="mov-del-lbl">${ICONO_PAPELERA}<span>Eliminar</span></span></button><div class="mov-item" role="button" tabindex="0">
           <div class="mov-icon ${cls}">${m.tipo==='Ingreso'?'↑':'↓'}</div>
           <div class="mov-mid">
             <div class="mov-desc">${escapeHtml(m.descripcion) || m.tipo}</div>
@@ -3829,7 +3830,7 @@ showToast(r.mensaje);
     const ligados = rel.cuenta.length + rel.tc.length - 1;
     document.getElementById('detNota').textContent = ligados > 0
       ? 'Este movimiento está ligado a un pago de tarjeta: si lo eliminas, también se elimina su pareja.'
-      : 'Consejo: también puedes deslizar el movimiento hacia un lado para eliminarlo.';
+      : 'Consejo: desliza el movimiento a la derecha para editarlo o a la izquierda para eliminarlo.';
     toggleOverlay('overlayMovDetalle', true);
   }
   document.getElementById('detCerrar').onclick = ()=>toggleOverlay('overlayMovDetalle', false);
@@ -3839,6 +3840,159 @@ showToast(r.mensaje);
       toggleOverlay('overlayMovDetalle', false);
       detalleActual = null;
     }
+  };
+
+  document.getElementById('detEditar').onclick = ()=>{
+    if(!detalleActual) return;
+    const d = detalleActual;
+    toggleOverlay('overlayMovDetalle', false);
+    setTimeout(()=>abrirEdicion(d.origen, d.id), 120);
+  };
+
+  // ---------- Editar un movimiento (cuentas y tarjetas) ----------
+  // Se puede cambiar todo: tipo, cuenta/tarjeta, categoría, monto, fecha y descripción.
+  // Movimientos ligados (pago de tarjeta = egreso en la cuenta + pago en la tarjeta):
+  // el tipo y la cuenta/tarjeta quedan fijos, y el monto y la fecha se cambian en los
+  // dos para que nada quede descuadrado. Las cuotas automáticas (monto distinto en cada
+  // lado) y las compras con cuotas programadas no cambian de monto.
+  // En la hoja de Google, la fila vieja se borra y se agrega la nueva (con id nuevo).
+  let edicion = null; // { origen, id, tipo }
+  function fechaLocalInput(iso){
+    const d = new Date(iso);
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+  function restriccionesEdicion(origen, m){
+    const rel = relacionadosDe(origen, m);
+    const todos = [...rel.cuenta, ...rel.tc];
+    const ligado = todos.length > 1;
+    const montosIguales = todos.every(x=>Math.abs(x.monto - m.monto) < 0.005);
+    const conCuotas = !!(rel.plan);
+    return { rel, ligado, montoFijo: (ligado && !montosIguales) || conCuotas, conCuotas };
+  }
+  function pintarTipoEdicion(){
+    const tc = edicion.origen === 'tc';
+    const a = document.getElementById('edTipoA'), b = document.getElementById('edTipoB');
+    a.textContent = tc ? 'Compra' : 'Ingreso';
+    b.textContent = tc ? 'Pago' : 'Egreso';
+    const t = edicion.tipo;
+    a.className = t === a.textContent ? (tc ? 'sel out' : 'sel in') : '';
+    b.className = t === b.textContent ? (tc ? 'sel in' : 'sel out') : '';
+    // Categorías: ingresos o egresos; las compras de tarjeta usan las de egresos; los pagos no tienen.
+    const sinCat = tc && t === 'Pago';
+    document.getElementById('edCatField').style.display = sinCat ? 'none' : 'block';
+    if(!sinCat) poblarCategorias('edCategoria', t === 'Ingreso' ? 'Ingreso' : 'Egreso');
+  }
+  function abrirEdicion(origen, id){
+    const m = buscarMovimiento(origen, id);
+    if(!m) return;
+    const r = restriccionesEdicion(origen, m);
+    edicion = { origen, id, tipo: m.tipo, r };
+    const tc = origen === 'tc';
+    document.getElementById('edTitulo').textContent = tc ? 'Editar movimiento de tarjeta' : 'Editar movimiento';
+    document.getElementById('edDondeLbl').textContent = tc ? 'Tarjeta' : 'Cuenta';
+    const sel = document.getElementById('edDonde');
+    const lista = tc ? data.tarjetas : data.cuentas;
+    sel.innerHTML = lista.map(x=>`<option value="${escapeHtml(x.nombre)}">${emojiPrefijo(x.emoji)}${escapeHtml(x.nombre)}</option>`).join('');
+    sel.value = tc ? m.tarjeta : m.cuenta;
+    pintarTipoEdicion();
+    document.getElementById('edCategoria').value = categoriaValida(m.tipo === 'Ingreso' ? 'Ingreso' : 'Egreso', m.categoria) || '';
+    document.getElementById('edMonto').value = montoAInput(m.monto);
+    const f = document.getElementById('edFecha');
+    f.value = fechaLocalInput(m.fecha);
+    f.max = fechaLocalInput(new Date().toISOString());
+    document.getElementById('edDesc').value = m.descripcion || '';
+    // Lo que no se puede cambiar queda bloqueado, con la razón.
+    document.getElementById('edTipoA').disabled = document.getElementById('edTipoB').disabled = r.ligado;
+    sel.disabled = r.ligado;
+    document.getElementById('edMonto').disabled = r.montoFijo;
+    const notas = [];
+    if(r.ligado) notas.push('Está ligado a un pago de tarjeta: el tipo y la ' + (tc ? 'tarjeta' : 'cuenta') + ' no se cambian, y el monto y la fecha se actualizan también en su pareja.');
+    if(r.conCuotas) notas.push('Esta compra tiene cuotas programadas: su monto no se puede cambiar (elimínala y regístrala de nuevo si el monto está mal).');
+    else if(r.montoFijo) notas.push('Es una cuota automática: su monto no se puede cambiar.');
+    document.getElementById('edNota').textContent = notas.join(' ');
+    document.getElementById('edNota').style.display = notas.length ? 'block' : 'none';
+    toggleOverlay('overlayEditMov', true);
+  }
+  attachCurrencyInput(document.getElementById('edMonto'));
+  document.getElementById('edTipoA').onclick = ()=>{ if(!edicion || edicion.r.ligado) return; edicion.tipo = edicion.origen === 'tc' ? 'Compra' : 'Ingreso'; pintarTipoEdicion(); };
+  document.getElementById('edTipoB').onclick = ()=>{ if(!edicion || edicion.r.ligado) return; edicion.tipo = edicion.origen === 'tc' ? 'Pago' : 'Egreso'; pintarTipoEdicion(); };
+  document.getElementById('edCancelar').onclick = ()=>{ toggleOverlay('overlayEditMov', false); edicion = null; };
+
+  // Fila de la hoja para un movimiento de tarjeta (igual que al registrarlo).
+  function encolarMovimientoTCSheet(m){
+    encolarMovimientoSheet({ id: m.id, tipo: m.tipo, cuenta: 'TC: ' + m.tarjeta, monto: m.monto,
+      descripcion: m.descripcion + (m.cuentaRelacionada ? ' · Cuenta origen: ' + m.cuentaRelacionada : ''),
+      categoria: m.categoria || '', fecha: m.fecha });
+  }
+  // Cambia el id (para la hoja: se borra la fila vieja y se agrega la nueva) y reencola.
+  function reemplazarEnHoja(m, esTC){
+    const viejo = m.id;
+    m.id = uid();
+    data.planesCuotas.forEach(p=>{ if(p.compraId === viejo) p.compraId = m.id; });
+    quitarDeSheet(viejo);
+    if(esTC) encolarMovimientoTCSheet(m); else encolarMovimientoSheet(m);
+  }
+
+  document.getElementById('edGuardar').onclick = ()=>{
+    if(!edicion) return;
+    const { origen, id, r } = edicion;
+    const m = buscarMovimiento(origen, id);
+    if(!m){ toggleOverlay('overlayEditMov', false); return; }
+    const tc = origen === 'tc';
+    const tipo = edicion.tipo;
+    const donde = document.getElementById('edDonde').value;
+    const monto = r.montoFijo ? m.monto : currencyValue(document.getElementById('edMonto'));
+    const fechaVal = document.getElementById('edFecha').value;
+    const fecha = new Date(fechaVal);
+    const descripcion = cleanText(document.getElementById('edDesc').value.trim());
+    const categoria = (tc && tipo === 'Pago') ? '' : categoriaValida(tipo === 'Ingreso' ? 'Ingreso' : 'Egreso', document.getElementById('edCategoria').value);
+    if(!(tc ? data.tarjetas : data.cuentas).some(x=>x.nombre === donde)){ showToast(tc ? 'Selecciona una tarjeta' : 'Selecciona una cuenta'); return; }
+    if(!monto || monto <= 0){ showToast('Escribe un monto válido'); return; }
+    if(!fechaVal || !Number.isFinite(fecha.getTime())){ showToast('Escribe una fecha válida'); return; }
+    if(fecha.getTime() > Date.now() + 60000){ showToast('La fecha no puede ser en el futuro'); return; }
+
+    // Saldo / cupo: se revisa como si el movimiento original no existiera.
+    if(!tc){
+      const efectoViejo = m.cuenta === donde ? (m.tipo === 'Ingreso' ? m.monto : -m.monto) : 0;
+      const base = saldoCuenta(donde) - efectoViejo;
+      if(tipo === 'Egreso' && !alcanza(base, monto)){ showToast('No hay saldo suficiente en ' + donde + ' (disponible: ' + fmt(base) + ')'); return; }
+    } else {
+      const efectoViejo = m.tarjeta === donde ? (m.tipo === 'Pago' ? m.monto : -m.monto) : 0;
+      const base = cupoDisponible(donde) - efectoViejo;
+      if(tipo === 'Compra' && !alcanza(base, monto)){ showToast('No hay cupo suficiente en ' + donde + ' (disponible: ' + fmt(base) + ')'); return; }
+    }
+    // Pareja ligada (pago de tarjeta): el egreso de la cuenta también debe alcanzar.
+    if(r.ligado && !r.montoFijo){
+      for(const x of r.rel.cuenta){
+        if(x === m || x.tipo !== 'Egreso') continue;
+        const base = saldoCuenta(x.cuenta) + x.monto;
+        if(!alcanza(base, monto)){ showToast('No hay saldo suficiente en ' + x.cuenta + ' para ese pago (disponible: ' + fmt(base) + ')'); return; }
+      }
+    }
+
+    const iso = fecha.toISOString();
+    const etiqueta = fecha.toLocaleDateString('es-CO', {day:'2-digit', month:'short'});
+    // El movimiento editado
+    m.tipo = tipo;
+    if(tc) m.tarjeta = donde; else m.cuenta = donde;
+    m.monto = monto; m.fecha = iso; m.fechaLabel = etiqueta;
+    m.descripcion = descripcion; m.categoria = categoria;
+    reemplazarEnHoja(m, tc);
+    // Su pareja ligada: mismo monto (si se puede) y misma fecha.
+    if(r.ligado){
+      r.rel.cuenta.forEach(x=>{ if(x === m) return; if(!r.montoFijo) x.monto = monto; x.fecha = iso; x.fechaLabel = etiqueta; reemplazarEnHoja(x, false); });
+      r.rel.tc.forEach(x=>{ if(x === m) return; if(!r.montoFijo) x.monto = monto; x.fecha = iso; x.fechaLabel = etiqueta; reemplazarEnHoja(x, true); });
+    }
+    save();
+    saldosPendiente = true;
+    savePendingRows();
+    render();
+    programarSync();
+    toggleOverlay('overlayEditMov', false);
+    edicion = null;
+    logSecurityEvent('movimiento_editado', (tc ? 'tarjeta' : 'cuenta'));
+    showToast('✏️ Movimiento actualizado');
   };
 
   // ---------- Deslizar para eliminar ----------
@@ -3854,20 +4008,25 @@ showToast(r.mensaje);
     const CURVA = 'transform .32s cubic-bezier(.22,.9,.3,1)';
     let act = null, abierto = null, ultimoArrastre = 0, raf = 0;
     const itemDe = w => w.querySelector('.mov-item');
+    const EDITAR = 80;                  // distancia hacia la derecha para abrir la edición
     function pintar(w, x, animar){
       const item = itemDe(w);
       if(!item) return;
       item.style.transition = animar ? CURVA : 'none';
       item.style.transform = x ? `translate3d(${x}px,0,0)` : '';
       w.style.setProperty('--p', String(Math.min(1, Math.max(0, -x / ABIERTO))));
+      w.style.setProperty('--pe', String(Math.min(1, Math.max(0, x / EDITAR))));
       w.classList.toggle('completo', -x > (w.clientWidth || 300) * 0.55);
+      // Hacia la derecha se ve el botón azul de editar (y no el rojo de eliminar).
+      if(x > 0) w.classList.add('editando'); else if(!animar) w.classList.remove('editando');
+      w.classList.toggle('listo-editar', x >= EDITAR);
     }
     function cerrar(w){
       if(!w) return;
       pintar(w, 0, true);
-      w.classList.remove('abierto', 'completo');
+      w.classList.remove('abierto', 'completo', 'listo-editar');
       w.classList.add('cerrando');
-      setTimeout(()=>w.classList.remove('cerrando'), 340);
+      setTimeout(()=>w.classList.remove('cerrando', 'editando'), 340);
       delete w.dataset.offset;
       if(abierto === w) abierto = null;
     }
@@ -3897,8 +4056,9 @@ showToast(r.mensaje);
       if(act.horizontal === null){
         if(Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
         act.horizontal = Math.abs(dx) > Math.abs(dy) * 1.2;
-        // Solo hacia la izquierda; hacia la derecha únicamente para cerrar uno abierto.
-        if(!act.horizontal || (dx > 0 && !act.base)){ act = null; return; }
+        // Izquierda: eliminar. Derecha: editar (o cerrar uno que tenga abierto el botón de eliminar).
+        if(!act.horizontal){ act = null; return; }
+        act.editar = dx > 0 && !act.base;
         act.w.classList.add('arrastrando');
         try{ act.item.setPointerCapture(ev.pointerId); }catch(e){}
       }
@@ -3906,7 +4066,10 @@ showToast(r.mensaje);
       if(dt > 0) act.vx = 0.7 * ((ev.clientX - act.lastX) / dt) + 0.3 * act.vx;
       act.lastX = ev.clientX; act.lastT = ev.timeStamp;
       const ancho = act.w.clientWidth || 300;
-      act.x = Math.max(-ancho, Math.min(0, act.base + dx));
+      // Al editar, el movimiento sigue al dedo hasta el umbral y después avanza con resistencia.
+      act.x = act.editar
+        ? (dx <= EDITAR ? Math.max(0, dx) : EDITAR + (dx - EDITAR) * 0.35)
+        : Math.max(-ancho, Math.min(0, act.base + dx));
       if(!raf) raf = requestAnimationFrame(()=>{ raf = 0; if(act && act.horizontal) pintar(act.w, act.x, false); });
     });
     const soltar = ev=>{
@@ -3918,6 +4081,12 @@ showToast(r.mensaje);
       ultimoArrastre = Date.now();
       const ancho = a.w.clientWidth || 300;
       if(ev.type === 'pointercancel'){ if(a.base) abrir(a.w); else cerrar(a.w); return; }
+      if(a.editar){
+        const ir = a.x >= EDITAR || (a.vx > 0.5 && a.x > EDITAR * 0.4);
+        cerrar(a.w);
+        if(ir) setTimeout(()=>abrirEdicion(a.w.dataset.origen, a.w.dataset.id), 120);
+        return;
+      }
       // Eliminar de una vez solo con un deslizamiento largo (más de media fila); uno rápido pero corto solo abre el botón.
       if(-a.x > ancho * 0.55){ borrar(a.w); return; }
       if(a.vx > 0.3) { cerrar(a.w); return; }
@@ -3933,6 +4102,7 @@ showToast(r.mensaje);
       const w = ev.target.closest('.mov-swipe');
       if(!w) return;
       if(ev.target.closest('.mov-del')){ borrar(w); return; }
+      if(ev.target.closest('.mov-edit')) return;
       if(Date.now() - ultimoArrastre < 350) return; // fue un arrastre, no un toque
       if(w.classList.contains('abierto')){ cerrar(w); return; }
       abrirDetalleMovimiento(w.dataset.origen, w.dataset.id);

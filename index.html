@@ -151,6 +151,13 @@
   .mov-del-lbl svg{width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round;}
   .mov-swipe.completo .mov-del{background:#a8322b;}
   .mov-swipe.arrastrando .mov-del, .mov-swipe.abierto .mov-del, .mov-swipe.cerrando .mov-del{visibility:visible;}
+  /* Deslizar a la derecha: aparece "Editar" a la izquierda (azul). */
+  .mov-edit{position:absolute; inset:1px; border:none; border-radius:13px; background:#3b6fd8; color:#fff; font-size:11.5px; font-weight:700; display:flex; align-items:center; justify-content:flex-start; padding:0 14px 0 24px; cursor:pointer; visibility:hidden; white-space:nowrap; font-family:inherit; transition:background-color .15s ease;}
+  .mov-edit-lbl{display:flex; flex-direction:column; align-items:center; gap:3px; opacity:var(--pe, 0); transform:scale(calc(.75 + .25 * var(--pe, 0)));}
+  .mov-edit-lbl svg{width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round;}
+  .mov-swipe.listo-editar .mov-edit{background:#2a55b0;}
+  .mov-swipe.editando .mov-edit{visibility:visible;}
+  .mov-swipe.editando .mov-del{visibility:hidden;}
   .det-monto{font-size:28px; font-weight:800; margin:-4px 0 14px;}
   .det-monto.in{color:var(--up);} .det-monto.out{color:var(--down);}
   .det-filas{background:var(--card); border:1px solid var(--line); border-radius:12px; padding:2px 12px;}
@@ -548,7 +555,7 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div id="appBuild" data-build="2026-12-11-30" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-30</div>
+    <div id="appBuild" data-build="2026-12-11-31" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-31</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>
@@ -941,6 +948,45 @@
   </div>
 </div>
 
+<!-- Editar un movimiento (cuentas y tarjetas) -->
+<div class="sheet-overlay" id="overlayEditMov">
+  <div class="sheet">
+    <h2 id="edTitulo">Editar movimiento</h2>
+    <div class="field">
+      <label>Tipo</label>
+      <div class="toggle2">
+        <button type="button" id="edTipoA"></button>
+        <button type="button" id="edTipoB"></button>
+      </div>
+    </div>
+    <div class="field">
+      <label id="edDondeLbl">Cuenta</label>
+      <select id="edDonde"></select>
+    </div>
+    <div class="field" id="edCatField">
+      <label>Categoría (opcional)</label>
+      <select id="edCategoria"></select>
+    </div>
+    <div class="field">
+      <label>Monto</label>
+      <input type="text" id="edMonto" class="num-input" placeholder="0" inputmode="decimal" autocomplete="off">
+    </div>
+    <div class="field">
+      <label>Fecha y hora</label>
+      <input type="datetime-local" id="edFecha">
+    </div>
+    <div class="field">
+      <label>Descripción (opcional)</label>
+      <input type="text" id="edDesc" maxlength="200">
+    </div>
+    <div class="atajo-nota" id="edNota" style="margin-bottom:10px;"></div>
+    <div class="sheet-actions">
+      <button class="btn ghost" id="edCancelar">Cancelar</button>
+      <button class="btn primary" id="edGuardar">Guardar cambios</button>
+    </div>
+  </div>
+</div>
+
 <!-- Registrar movimiento de tarjeta -->
 <div class="sheet-overlay" id="overlayMovTC">
   <div class="sheet">
@@ -1087,6 +1133,7 @@
     <div class="atajo-nota" id="detNota" style="margin-top:12px;"></div>
     <div class="sheet-actions">
       <button class="btn ghost" id="detCerrar">Cerrar</button>
+      <button class="btn primary" id="detEditar">✏️ Editar</button>
       <button class="btn danger" id="detEliminar">🗑 Eliminar</button>
     </div>
   </div>
@@ -1109,6 +1156,6 @@
 
 <!-- "?v=" con la versión: cuando hay una versión nueva, el navegador descarga el app.js nuevo
      en lugar de usar el guardado en caché. Debe coincidir con data-build de #appBuild. -->
-<script src="app.js?v=2026-12-11-30"></script>
+<script src="app.js?v=2026-12-11-31"></script>
 </body>
 </html>
