@@ -69,6 +69,14 @@
   const redondear2 = n => Math.round((Number(n) || 0) * 100) / 100;
   const numFmt = n => { const v = redondear2(n); return v.toLocaleString('es-CO', { minimumFractionDigits: Number.isInteger(v) ? 0 : 2, maximumFractionDigits: 2 }); };
   const fmt = n => '$ ' + numFmt(n);
+  // Iconos de línea para mostrar/ocultar saldos (mismo estilo que el encabezado).
+  const ICONO_OJO = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const ICONO_OJO_OFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.6 5.6A9.7 9.7 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.6 3.4"/><path d="M6.4 6.9C3.9 8.6 2.5 12 2.5 12s3.5 6.5 9.5 6.5a9.3 9.3 0 0 0 4.9-1.4"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/></svg>';
+  function pintarOjo(btn, oculto){
+    btn.innerHTML = oculto ? ICONO_OJO_OFF : ICONO_OJO;
+    btn.setAttribute('aria-label', oculto ? 'Mostrar saldos' : 'Ocultar saldos');
+    btn.title = oculto ? 'Mostrar saldos' : 'Ocultar saldos';
+  }
   // ¿Alcanza el saldo para este monto? Se compara en centavos para evitar errores de redondeo.
   const alcanza = (saldo, monto) => Math.round(saldo * 100) >= Math.round(monto * 100);
   const todayLabel = () => new Date().toLocaleDateString('es-CO', {day:'2-digit', month:'short'});
@@ -563,7 +571,7 @@
   // "__proto__"/"constructor"/"prototype" ni claves desconocidas — evita
   // contaminación del prototipo si algún día esta clave se escribe desde
   // fuera del propio código (defensa en profundidad).
-  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen'];
+  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen','atajoScriptId','atajoDeploymentId'];
   const SHEET_ID_RE = /^[A-Za-z0-9_-]{20,100}$/;
   function safeMergeSettings(target, parsed){
     if(!parsed || typeof parsed !== 'object') return target;
@@ -581,7 +589,9 @@
     target.estiloVersion = Number.isInteger(target.estiloVersion) ? target.estiloVersion : undefined;
     target.gridResumen = Number.isInteger(target.gridResumen) ? target.gridResumen : undefined;
     // Atajo del iPhone: solo una URL de Apps Script (/exec) y una clave hex de 48 caracteres.
-    target.atajoUrl = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,200}\/exec$/.test(target.atajoUrl || '') ? target.atajoUrl : '';
+    target.atajoUrl = /^https:\/\/script\.google\.com\/(?:a\/macros\/[A-Za-z0-9.-]{1,100}\/|macros\/)s\/[A-Za-z0-9_-]{20,200}\/exec$/.test(target.atajoUrl || '') ? target.atajoUrl : '';
+    target.atajoScriptId = /^[A-Za-z0-9_-]{20,120}$/.test(target.atajoScriptId || '') ? target.atajoScriptId : '';
+    target.atajoDeploymentId = /^[A-Za-z0-9_-]{20,200}$/.test(target.atajoDeploymentId || '') ? target.atajoDeploymentId : '';
     target.atajoClave = /^[a-f0-9]{48}$/.test(target.atajoClave || '') ? target.atajoClave : '';
     target.atajoCuentasHash = /^[a-z0-9]{1,16}$/.test(target.atajoCuentasHash || '') ? target.atajoCuentasHash : '';
     const columnMap = {};
@@ -1135,7 +1145,7 @@
     document.getElementById('totalTC').textContent = settings.ocultar ? '•••••••' : fmt(totalTC);
     document.getElementById('tarjetasCount').textContent =
       data.tarjetas.length ? data.tarjetas.length + ' tarjeta' + (data.tarjetas.length>1?'s':'') + ' · ' + data.tarjetas.filter(t=>t.incluirTotal).length + ' en el total' : 'Sin tarjetas todavía';
-    document.getElementById('btnEyeTC').textContent = settings.ocultar ? '🙈' : '👁️';
+    pintarOjo(document.getElementById('btnEyeTC'), settings.ocultar);
 
     const grid = document.getElementById('tarjetasGrid');
     grid.innerHTML = '';
@@ -1152,7 +1162,7 @@
       el.innerHTML = `
         <div class="crow">
           <div class="cuenta-badge" style="background:${color?color+'30':'var(--paper)'};">${safeEmoji(t.emoji) || '💳'}</div>
-          <button class="cuenta-eye" data-id="${escapeHtml(t.id)}">${oculto?'🙈':'👁️'}</button>
+          <button class="cuenta-eye" data-id="${escapeHtml(t.id)}" aria-label="${oculto?'Mostrar saldo':'Ocultar saldo'}">${oculto?ICONO_OJO_OFF:ICONO_OJO}</button>
         </div>
         <div class="nombre">${escapeHtml(t.nombre)}</div>
         <div class="saldo num" style="color:${cupo<0?'var(--down)':'var(--ink)'}">${oculto?'••••':fmt(cupo)}</div>
@@ -1204,7 +1214,7 @@
     document.getElementById('totalSaldo').textContent = settings.ocultar ? '•••••••' : fmt(total);
     document.getElementById('cuentasCount').textContent =
       data.cuentas.length ? data.cuentas.length + ' cuenta' + (data.cuentas.length>1?'s':'') + ' · ' + data.cuentas.filter(c=>c.incluirTotal).length + ' en el total' : 'Sin cuentas todavía';
-    document.getElementById('btnEye').textContent = settings.ocultar ? '🙈' : '👁️';
+    pintarOjo(document.getElementById('btnEye'), settings.ocultar);
 
     const grid = document.getElementById('cuentasGrid');
     grid.innerHTML = '';
@@ -1221,7 +1231,7 @@
       el.innerHTML = `
         <div class="crow">
           <div class="cuenta-badge" style="background:${color?color+'30':'var(--paper)'};">${safeEmoji(c.emoji) || '💼'}</div>
-          <button class="cuenta-eye" data-id="${escapeHtml(c.id)}">${oculto?'🙈':'👁️'}</button>
+          <button class="cuenta-eye" data-id="${escapeHtml(c.id)}" aria-label="${oculto?'Mostrar saldo':'Ocultar saldo'}">${oculto?ICONO_OJO_OFF:ICONO_OJO}</button>
         </div>
         <div class="nombre">${escapeHtml(c.nombre)}</div>
         <div class="saldo num" style="color:${s<0?'var(--down)':'var(--ink)'}">${oculto?'••••':fmt(s)}</div>
@@ -1656,11 +1666,12 @@
   // No usa el token OAuth de la app (que vence en ~1 hora): solo la clave del atajo.
   // En el iPhone la app de la pantalla de inicio y Safari no comparten datos, por eso
   // el atajo antiguo (?quickadd=...) no servía para la app instalada.
-  const ATAJO_URL_RE = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,200}\/exec$/;
+  // Dirección de la bandeja: cuentas personales (macros/s/…) o de Google Workspace (a/macros/dominio/s/…).
+  const ATAJO_URL_RE = /^https:\/\/script\.google\.com\/(?:a\/macros\/[A-Za-z0-9.-]{1,100}\/|macros\/)s\/[A-Za-z0-9_-]{20,200}\/exec$/;
   const ATAJO_CLAVE_RE = /^[a-f0-9]{48}$/;
   const ATAJO_ID_RE = /^[A-Za-z0-9-]{8,60}$/;
   // Versión del código de la bandeja. Si la del usuario es más vieja, se le pide actualizarla.
-  const BANDEJA_VERSION = 3;
+  const BANDEJA_VERSION = 4;
   let avisoVersionBandeja = false;
 
   function atajoConfigurado(){
@@ -1679,13 +1690,13 @@
   // Código de la bandeja que el usuario pega en Extensiones › Apps Script de su hoja.
   function codigoBandeja(clave){
     return `// Reckly · Bandeja de los botones rápidos (iPhone y Android)
-// Pegar en la hoja "Reckly": Extensiones > Apps Script. Luego:
-// Implementar > Nueva implementación > Aplicación web
+// Reckly la instala sola. Si la instalas a mano: pega este código en un proyecto de
+// Apps Script y usa Implementar > Nueva implementación > Aplicación web
 //   Ejecutar como: Yo   ·   Quién tiene acceso: Cualquier usuario
+// No usa ningún permiso de tu cuenta de Google: solo su propio almacenamiento.
 // La clave de abajo es secreta: no compartas este código ni la URL.
 const CLAVE = '${clave}';
 const VERSION = ${BANDEJA_VERSION};
-const HOJA = 'Bandeja';
 const MAX_PENDIENTES = 500;
 const MAX_CUERPO = 65536;         // bytes máximos por petición
 const MAX_AGREGAR_MINUTO = 20;    // movimientos nuevos por minuto
@@ -1757,21 +1768,16 @@ function contador_(cache, clave, suma) {
   return n;
 }
 
-function hoja_() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let sh = ss.getSheetByName(HOJA);
-  if (!sh) {
-    sh = ss.insertSheet(HOJA);
-    sh.appendRow(['id', 'fecha', 'tipo', 'cuenta', 'monto', 'descripcion']);
-    sh.setFrozenRows(1);
-  }
-  return sh;
+// Los movimientos pendientes se guardan en el almacenamiento interno del script
+// (Propiedades del script), NO en tu hoja: así la bandeja no necesita ningún permiso
+// sobre tu cuenta de Google y funciona apenas se publica.
+function props_() {
+  return PropertiesService.getScriptProperties();
 }
 
-// Texto limpio y sin fórmulas (un texto que empieza por = + - @ se guarda como texto).
+// Texto limpio (sin espacios sobrantes y con longitud máxima).
 function texto_(v, max) {
-  const s = String(v === null || v === undefined ? '' : v).trim().slice(0, max);
-  return /^[=+\\-@\\t\\r]/.test(s) ? "'" + s : s;
+  return String(v === null || v === undefined ? '' : v).trim().slice(0, max);
 }
 
 // Acepta 25000, "25000", "25.000" o "25000,50".
@@ -1786,11 +1792,25 @@ function monto_(v) {
   } else if (/^\\d{1,3}(\\.\\d{3})+$/.test(s)) {
     s = s.replace(/\\./g, '');
   }
-  return Number(s);
+  return Math.round(Number(s) * 100) / 100;
 }
 
 function miles_(n) {
-  return String(Math.round(n)).replace(/\\B(?=(\\d{3})+(?!\\d))/g, '.');
+  const v = Math.round(n * 100) / 100;
+  const ent = String(Math.trunc(v)).replace(/\\B(?=(\\d{3})+(?!\\d))/g, '.');
+  const dec = Math.round((v - Math.trunc(v)) * 100);
+  return dec ? ent + ',' + String(dec).padStart(2, '0') : ent;
+}
+
+function pendientes_() {
+  const todo = props_().getProperties();
+  const lista = [];
+  Object.keys(todo).forEach(function (k) {
+    if (k.indexOf('mov_') !== 0) return;
+    try { lista.push(JSON.parse(todo[k])); } catch (err) {}
+  });
+  lista.sort(function (a, b) { return a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0; });
+  return lista;
 }
 
 function agregar_(p) {
@@ -1804,50 +1824,33 @@ function agregar_(p) {
   // (sin distinguir mayúsculas), con su nombre exacto.
   const lista = cuentas_();
   if (lista.length) {
-    const buscada = String(p.cuenta).trim().toLowerCase();
+    const buscada = cuenta.toLowerCase();
     const exacta = lista.filter(function (c) { return c.toLowerCase() === buscada; })[0];
-    if (!exacta) return salida_({ ok: false, error: 'La cuenta "' + String(p.cuenta).slice(0, 60) + '" no existe en Reckly' });
-    cuenta = texto_(exacta, 60);
+    if (!exacta) return salida_({ ok: false, error: 'La cuenta "' + cuenta + '" no existe en Reckly' });
+    cuenta = exacta;
   }
   if (!isFinite(monto) || monto <= 0 || monto > 1e12) return salida_({ ok: false, error: 'Monto inválido' });
-  const sh = hoja_();
-  if (sh.getLastRow() - 1 >= MAX_PENDIENTES) {
+  if (pendientes_().length >= MAX_PENDIENTES) {
     return salida_({ ok: false, error: 'La bandeja está llena: abre Reckly para importar los movimientos' });
   }
-  sh.appendRow([Utilities.getUuid(), new Date().toISOString(), tipo, cuenta, monto, texto_(p.desc, 200)]);
-  const cuentaVisible = cuenta.charAt(0) === "'" ? cuenta.slice(1) : cuenta;
-  return salida_({ ok: true, mensaje: '✅ ' + tipo + ' de $ ' + miles_(monto) + ' en ' + cuentaVisible + '. Se verá en Reckly al abrirla.' });
+  const id = Utilities.getUuid();
+  props_().setProperty('mov_' + id, JSON.stringify({
+    id: id, fecha: new Date().toISOString(), tipo: tipo, cuenta: cuenta, monto: monto, desc: texto_(p.desc, 200)
+  }));
+  return salida_({ ok: true, mensaje: '✅ ' + tipo + ' de $ ' + miles_(monto) + ' en ' + cuenta + '. Se verá en Reckly al abrirla.' });
 }
 
 function leer_() {
-  const sh = hoja_();
-  const n = sh.getLastRow() - 1;
-  if (n <= 0) return salida_({ ok: true, version: VERSION, movimientos: [] });
-  const filas = sh.getRange(2, 1, n, 6).getValues();
-  const movimientos = filas.filter(function (r) { return r[0]; }).map(function (r) {
-    return {
-      id: String(r[0]),
-      fecha: r[1] instanceof Date ? r[1].toISOString() : String(r[1]),
-      tipo: String(r[2]),
-      cuenta: String(r[3]),
-      monto: Number(r[4]),
-      desc: String(r[5])
-    };
-  });
-  return salida_({ ok: true, version: VERSION, movimientos: movimientos });
+  return salida_({ ok: true, version: VERSION, movimientos: pendientes_() });
 }
 
 function confirmar_(p) {
   const ids = Array.isArray(p.ids) ? p.ids.slice(0, MAX_PENDIENTES).map(String) : [];
-  if (!ids.length) return salida_({ ok: true, borrados: 0 });
-  const sh = hoja_();
-  const n = sh.getLastRow() - 1;
-  if (n <= 0) return salida_({ ok: true, borrados: 0 });
-  const col = sh.getRange(2, 1, n, 1).getValues();
   let borrados = 0;
-  for (let i = col.length - 1; i >= 0; i--) {
-    if (ids.indexOf(String(col[i][0])) >= 0) { sh.deleteRow(i + 2); borrados++; }
-  }
+  ids.forEach(function (id) {
+    if (!/^[A-Za-z0-9-]{8,60}$/.test(id)) return;
+    if (props_().getProperty('mov_' + id) !== null) { props_().deleteProperty('mov_' + id); borrados++; }
+  });
   return salida_({ ok: true, borrados: borrados });
 }
 
@@ -1911,6 +1914,167 @@ function salida_(obj) {
     return j;
   }
 
+  // ---------- Instalación automática de la bandeja (API de Apps Script) ----------
+  // Un toque en Reckly crea el proyecto de Apps Script en la cuenta del usuario, sube el
+  // código, crea una versión y lo publica como aplicación web. Sin abrir Apps Script.
+  // Permisos que se piden SOLO al tocar el botón: crear/editar proyectos de Apps Script
+  // y publicarlos. Ese token vive solo en memoria (nunca se guarda) y dura ~1 hora.
+  const SCRIPT_API = 'https://script.googleapis.com/v1/';
+  const SCRIPT_SCOPES = 'https://www.googleapis.com/auth/script.projects https://www.googleapis.com/auth/script.deployments';
+  const URL_AJUSTE_USUARIO = 'https://script.google.com/home/usersettings';
+  const URL_API_CLOUD = 'https://console.cloud.google.com/apis/library/script.googleapis.com';
+  let tokenScript = null; // { token, vence } en memoria
+  let tokenScriptCliente = null, onTokenScript = null, onTokenScriptError = null;
+
+  function pedirTokenScript(){
+    return new Promise((resolve, reject)=>{
+      if(tokenScript && tokenScript.vence > Date.now() + 60000){ resolve(tokenScript.token); return; }
+      if(typeof google === 'undefined' || !google.accounts || !google.accounts.oauth2){ reject(new Error('No cargó el inicio de sesión de Google. Revisa tu conexión.')); return; }
+      if(!tokenScriptCliente){
+        tokenScriptCliente = google.accounts.oauth2.initTokenClient({
+          client_id: HARDCODED_CLIENT_ID,
+          scope: SCRIPT_SCOPES,
+          callback: r=>{ if(onTokenScript) onTokenScript(r); },
+          error_callback: e=>{ if(onTokenScriptError) onTokenScriptError(e); }
+        });
+      }
+      let listo = false;
+      const fin = (tok, err)=>{ if(listo) return; listo = true; clearTimeout(t); onTokenScript = null; onTokenScriptError = null; err ? reject(err) : resolve(tok); };
+      const t = setTimeout(()=>fin(null, new Error('Google no respondió al pedir el permiso. Intenta de nuevo.')), 120000);
+      onTokenScript = r=>{
+        if(!r || r.error || !r.access_token){ fin(null, new Error(r && r.error === 'access_denied' ? 'No se concedió el permiso para crear la bandeja.' : ((r && (r.error_description || r.error)) || 'Permiso no concedido'))); return; }
+        if(!google.accounts.oauth2.hasGrantedAllScopes(r, ...SCRIPT_SCOPES.split(' '))){ fin(null, new Error('Faltó aceptar alguno de los permisos. Vuelve a intentarlo y marca todas las casillas.')); return; }
+        tokenScript = { token: r.access_token, vence: Date.now() + (Number(r.expires_in) || 3600) * 1000 };
+        fin(r.access_token);
+      };
+      onTokenScriptError = e=> fin(null, new Error('Se cerró la ventana de Google (' + ((e && e.type) || 'cancelado') + ').'));
+      tokenScriptCliente.requestAccessToken({ prompt: '' });
+    });
+  }
+
+  async function apiScript(token, metodo, ruta, cuerpo){
+    const res = await fetch(SCRIPT_API + ruta, {
+      method: metodo,
+      headers: Object.assign({ 'Authorization': 'Bearer ' + token }, cuerpo ? { 'Content-Type': 'application/json' } : {}),
+      body: cuerpo ? JSON.stringify(cuerpo) : undefined
+    });
+    let j = null;
+    try{ j = await res.json(); }catch(e){}
+    if(!res.ok){
+      const msg = (j && j.error && j.error.message) ? String(j.error.message) : ('HTTP ' + res.status);
+      const err = new Error(msg); err.status = res.status; throw err;
+    }
+    return j || {};
+  }
+
+  // Traduce los errores conocidos de Google a instrucciones claras.
+  function explicarErrorInstalacion(e){
+    const m = errorTexto(e);
+    if(/has not enabled the Apps Script API|usersettings/i.test(m)) return { tipo: 'usuario', texto: 'Falta activar "API de Google Apps Script" en tu cuenta. Toca "1. Activar en mi cuenta", enciende el interruptor y vuelve a tocar "Crear mi bandeja".' };
+    if(/has not been used in project|SERVICE_DISABLED|is disabled|accessNotConfigured/i.test(m)) return { tipo: 'cloud', texto: 'Falta activar "Apps Script API" en el proyecto de Google Cloud de Reckly (lo hace una sola vez el dueño del proyecto). Toca "2. Activar en Google Cloud", luego "Habilitar", espera un minuto y vuelve a intentarlo.' };
+    return { tipo: 'otro', texto: m };
+  }
+
+  function manifiestoBandeja(){
+    return JSON.stringify({
+      timeZone: 'America/Bogota',
+      runtimeVersion: 'V8',
+      exceptionLogging: 'STACKDRIVER',
+      webapp: { access: 'ANYONE_ANONYMOUS', executeAs: 'USER_DEPLOYING' }
+    }, null, 2);
+  }
+
+  async function instalarBandeja(token, avance){
+    const clave = asegurarClaveAtajo();
+    // 1) Proyecto (se reutiliza si ya existe: así la URL no cambia al actualizar).
+    let scriptId = settings.atajoScriptId;
+    if(!scriptId){
+      avance('Creando tu bandeja…');
+      const p = await apiScript(token, 'POST', 'projects', { title: 'Reckly · Bandeja de botones rápidos' });
+      if(!/^[A-Za-z0-9_-]{20,120}$/.test(String(p.scriptId || ''))) throw new Error('Google no devolvió un proyecto válido');
+      scriptId = p.scriptId;
+      settings.atajoScriptId = scriptId; saveSettingsLS();
+    }
+    // 2) Código + manifiesto (reemplaza todo el contenido del proyecto).
+    avance('Subiendo el código…');
+    try{
+      await apiScript(token, 'PUT', 'projects/' + scriptId + '/content', { files: [
+        { name: 'appsscript', type: 'JSON', source: manifiestoBandeja() },
+        { name: 'Bandeja', type: 'SERVER_JS', source: codigoBandeja(clave) }
+      ] });
+    }catch(e){
+      if(e.status === 404){ settings.atajoScriptId = ''; settings.atajoDeploymentId = ''; saveSettingsLS(); }
+      throw e;
+    }
+    // 3) Versión
+    avance('Creando la versión…');
+    const v = await apiScript(token, 'POST', 'projects/' + scriptId + '/versions', { description: 'Reckly · bandeja v' + BANDEJA_VERSION });
+    if(!Number.isInteger(v.versionNumber)) throw new Error('Google no devolvió el número de versión');
+    // 4) Publicación como aplicación web (se actualiza la existente para conservar la URL).
+    avance('Publicando…');
+    let dep = null;
+    if(settings.atajoDeploymentId){
+      try{
+        dep = await apiScript(token, 'PUT', 'projects/' + scriptId + '/deployments/' + settings.atajoDeploymentId, {
+          deploymentConfig: { scriptId, versionNumber: v.versionNumber, manifestFileName: 'appsscript', description: 'Reckly · bandeja' }
+        });
+      }catch(e){ if(e.status !== 404) throw e; }
+    }
+    if(!dep) dep = await apiScript(token, 'POST', 'projects/' + scriptId + '/deployments', { versionNumber: v.versionNumber, manifestFileName: 'appsscript', description: 'Reckly · bandeja' });
+    const web = (dep.entryPoints || []).find(ep=>ep && ep.entryPointType === 'WEB_APP' && ep.webApp && ep.webApp.url);
+    const url = web ? String(web.webApp.url) : '';
+    if(!ATAJO_URL_RE.test(url)) throw new Error('Google no devolvió la dirección de la bandeja');
+    settings.atajoDeploymentId = String(dep.deploymentId || '');
+    // 5) Prueba real: Google puede tardar unos segundos en activar la publicación.
+    avance('Comprobando que responde…');
+    let ultimoError = null;
+    for(let i = 0; i < 4; i++){
+      try{
+        await llamarBandeja({ accion: 'leer' }, url);
+        settings.atajoUrl = url; saveSettingsLS();
+        return url;
+      }catch(e){ ultimoError = e; await new Promise(r=>setTimeout(r, 2500)); }
+    }
+    settings.atajoUrl = url; saveSettingsLS();
+    const err = new Error('La bandeja se publicó, pero todavía no responde: ' + errorTexto(ultimoError));
+    err.necesitaAutorizar = true;
+    throw err;
+  }
+
+  document.getElementById('btnAtajoAuto').onclick = ()=>{
+    // El permiso se pide dentro del toque (si no, el navegador bloquea la ventana de Google).
+    const tokenP = pedirTokenScript();
+    const btn = document.getElementById('btnAtajoAuto');
+    const estado = document.getElementById('atajoAutoEstado');
+    const ayuda = document.getElementById('atajoAutoAyuda');
+    btn.disabled = true;
+    ayuda.style.display = 'none';
+    estado.textContent = 'Esperando el permiso de Google…';
+    tokenP.then(token=> instalarBandeja(token, txt=>{ estado.textContent = txt; }))
+      .then(()=>{
+        estado.textContent = '✅ Bandeja creada y funcionando.';
+        logSecurityEvent('atajo_configurado', 'Bandeja instalada automáticamente');
+        renderAtajoEstado();
+        importarBandeja({ forzar: true, silencioso: true });
+        sincronizarCuentasBandeja(true);
+        showToast('✅ Bandeja lista. Ahora crea tu botón (pasos de abajo)');
+      })
+      .catch(e=>{
+        const x = explicarErrorInstalacion(e);
+        estado.textContent = '';
+        ayuda.style.display = 'block';
+        document.getElementById('atajoAutoAyudaTexto').textContent = e && e.necesitaAutorizar
+          ? 'La bandeja se publicó, pero Google aún no la deja responder. Toca "Abrir mi bandeja", acepta si Google te lo pide, vuelve aquí y toca "Crear mi bandeja" otra vez.'
+          : x.texto;
+        document.getElementById('btnAbrirBandeja').style.display = (e && e.necesitaAutorizar && settings.atajoUrl) ? 'flex' : 'none';
+        logSecurityEvent('atajo_bandeja_error', 'Instalación: ' + errorTexto(e));
+      })
+      .finally(()=>{ btn.disabled = false; });
+  };
+  document.getElementById('btnActivarApiUsuario').onclick = ()=> window.open(URL_AJUSTE_USUARIO, '_blank', 'noopener');
+  document.getElementById('btnActivarApiCloud').onclick = ()=> window.open(URL_API_CLOUD, '_blank', 'noopener');
+  document.getElementById('btnAbrirBandeja').onclick = ()=>{ if(ATAJO_URL_RE.test(settings.atajoUrl || '')) window.open(settings.atajoUrl, '_blank', 'noopener'); };
+
   let bandejaEnCurso = false;
   let bandejaUltima = 0;
   async function importarBandeja(opciones){
@@ -1927,7 +2091,7 @@ function salida_(obj) {
       bandejaVersionVista = Number(j.version) || 1;
       if(bandejaVersionVista < BANDEJA_VERSION && !avisoVersionBandeja){
         avisoVersionBandeja = true;
-        setTimeout(()=>showToast('⚡ Hay una versión nueva del código de la bandeja (botones para Android y cuentas automáticas): Ajustes › ⚡ › Copiar código, pégalo en Apps Script e implementa una nueva versión'), 2600);
+        setTimeout(()=>showToast('⚡ Hay una versión nueva de tu bandeja: Ajustes › ⚡ › "Actualizar mi bandeja" (un toque)'), 2600);
       }
       if(bandejaVersionVista >= 3) sincronizarCuentasBandeja(false);
       const lista = Array.isArray(j.movimientos) ? j.movimientos.slice(0, 500) : [];
@@ -2163,8 +2327,14 @@ showToast(r.mensaje);
     const conectado = atajoConfigurado();
     est.className = 'atajo-estado' + (conectado ? ' on' : '');
     est.textContent = conectado
-      ? '✅ Atajo configurado. Reckly revisa la bandeja cada vez que la abres.'
-      : (settings.sheetId ? 'Sigue los pasos para dejarlo listo (unos 5 minutos, una sola vez).' : 'Primero conecta Google Drive (botón "Conectar" en la pantalla principal): la bandeja vive en tu hoja de Reckly.');
+      ? '✅ Bandeja lista. Reckly la revisa cada vez que la abres.'
+      : 'Toca "Crear mi bandeja" y luego arma el botón de tu teléfono (pasos 2 y 3).';
+    const btnAuto = document.getElementById('btnAtajoAuto');
+    const desactualizada = conectado && bandejaVersionVista && bandejaVersionVista < BANDEJA_VERSION;
+    btnAuto.textContent = !conectado ? '⚡ Crear mi bandeja' : (desactualizada ? '🔄 Actualizar mi bandeja' : '🔄 Reinstalar mi bandeja');
+    btnAuto.className = 'btn ' + (!conectado || desactualizada ? 'primary' : 'ghost');
+    document.getElementById('atajoAutoEstado').textContent = '';
+    document.getElementById('atajoAutoAyuda').style.display = 'none';
     document.getElementById('inAtajoUrl').value = settings.atajoUrl || '';
     document.querySelectorAll('.requiere-bandeja').forEach(el=>{ el.style.opacity = conectado ? '1' : '.55'; });
     document.getElementById('btnAtajoDesactivar').style.display = (settings.atajoUrl || settings.atajoClave) ? 'flex' : 'none';
@@ -2179,17 +2349,14 @@ showToast(r.mensaje);
   document.getElementById('openAtajo').onclick = abrirAtajo;
   document.getElementById('closeAtajo').onclick = ()=>toggleOverlay('overlayAtajo', false);
   document.getElementById('btnAtajoCopiarCodigo').onclick = ()=>{
-    if(!settings.sheetId){ showToast('Primero conecta Google Drive desde la pantalla principal'); return; }
     copiarTexto(codigoBandeja(asegurarClaveAtajo()), 'Código copiado. Pégalo en Apps Script');
   };
-  document.getElementById('btnAtajoAbrirHoja').onclick = ()=>{
-    if(!SHEET_ID_RE.test(settings.sheetId || '')){ showToast('Primero conecta Google Drive desde la pantalla principal'); return; }
-    window.open('https://docs.google.com/spreadsheets/d/'+encodeURIComponent(settings.sheetId)+'/edit', '_blank', 'noopener');
-  };
+  // Abre un proyecto nuevo de Apps Script (instalación manual).
+  document.getElementById('btnAtajoAbrirHoja').onclick = ()=>{ window.open('https://script.new', '_blank', 'noopener'); };
   document.getElementById('btnAtajoGuardarUrl').onclick = async ()=>{
     const url = document.getElementById('inAtajoUrl').value.trim();
     if(!ATAJO_URL_RE.test(url)){
-      showToast('Pega la "URL de la aplicación web": empieza por https://script.google.com/macros/s/ y termina en /exec');
+      showToast('Pega la "URL de la aplicación web": empieza por https://script.google.com/ y termina en /exec');
       return;
     }
     if(!ATAJO_CLAVE_RE.test(settings.atajoClave || '')){

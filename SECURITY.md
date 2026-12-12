@@ -253,6 +253,20 @@ Controles:
 - **El atajo de Android (HTTP Shortcuts) y el de iPhone (Atajos) guardan la clave de la bandeja** dentro de su configuración. Quien exporte o comparta ese atajo comparte la clave. Respuesta si pasa: "Desactivar botones rápidos", clave nueva y volver a crearlos.
 - **HTTP Shortcuts** es una app de terceros. La elección se basó en que es gratuita, de código abierto (licencia MIT, código revisable en GitHub), sin anuncios, y está en Google Play y F-Droid. Solo recibe el atajo de Reckly: no tiene acceso a Reckly ni a Google.
 - **Accesos directos del ícono (Android, `manifest.json` › `shortcuts`).** `?nuevo=egreso` y `?nuevo=ingreso` solo abren el formulario con el tipo elegido: no registran nada por sí solos. Se acepta exactamente esos dos valores, se limpian de la URL y, si la app está bloqueada, esperan al desbloqueo.
+- **Versión 4 del script: sin permisos sobre la cuenta.**
+  - La bandeja ya no usa la hoja de cálculo: guarda los movimientos pendientes en las Propiedades del script (`PropertiesService`), su almacenamiento interno, y los códigos de un solo uso en `CacheService`.
+  - No usa ningún servicio que pida permisos (`SpreadsheetApp`, `DriveApp`, etc.). Por eso no aparece la pantalla "Google no verificó esta app" y la bandeja no puede leer ni modificar nada de la cuenta del usuario.
+- **Instalación automática desde Reckly (API de Apps Script):**
+  - El botón "Crear mi bandeja" pide, **solo en ese momento** y con un toque del usuario, los permisos `script.projects` (crear y editar proyectos de Apps Script) y `script.deployments` (publicarlos).
+  - Ese token se guarda **solo en memoria** y vence en ~1 hora: nunca va a `localStorage` ni a las copias.
+  - Con él, Reckly hace cuatro llamadas: `projects.create`, `projects.updateContent` (código + manifiesto `webapp: {access: ANYONE_ANONYMOUS, executeAs: USER_DEPLOYING}`), `versions.create` y `deployments.create`. Para actualizar se usa `deployments.update`, que conserva la URL y la clave.
+  - Los cuerpos de esas peticiones se validaron contra el documento de descubrimiento oficial de la API.
+  - **Requisitos de una sola vez:**
+    - el usuario activa "API de Google Apps Script" en script.google.com/home/usersettings;
+    - el dueño del proyecto de Google Cloud habilita "Apps Script API".
+    - Reckly enlaza ambas páginas y explica el error si falta alguno.
+  - **Impacto en la verificación de Google:** `script.projects` y `script.deployments` son permisos sensibles. Para publicar la app a terceros sin advertencias, la verificación de Google deberá incluirlos. La instalación manual ("Prefiero hacerlo a mano") sigue disponible y no los requiere.
+  - `connect-src` incluye `https://script.googleapis.com` solo para estas llamadas.
 - **Decisión deliberada: sin bloqueo por intentos fallidos.** Con 192 bits, adivinar la clave es inviable. En cambio, un bloqueo global permitiría a cualquiera que conozca la URL dejar sin servicio al dueño enviando claves falsas. Esto se comprobó en las pruebas y por eso se quitó.
 - **Validación en Reckly al importar**: cada fila pasa por las mismas funciones de la app (`safePositiveAmount`, `cleanText`, `safeDate`); solo se importan movimientos de cuentas que existen; las filas dañadas se descartan; las de una cuenta inexistente quedan en la bandeja y se avisa al usuario. El id de cada movimiento importado deriva del id de la fila, así que un mismo movimiento **nunca** se importa dos veces aunque falle la confirmación.
 - Los movimientos del Atajo **no** pasan la regla de "saldo suficiente": representan gastos que ya ocurrieron. Si una cuenta queda en negativo, Reckly lo avisa.
