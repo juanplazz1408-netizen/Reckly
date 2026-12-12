@@ -587,7 +587,7 @@
   // "__proto__"/"constructor"/"prototype" ni claves desconocidas — evita
   // contaminación del prototipo si algún día esta clave se escribe desde
   // fuera del propio código (defensa en profundidad).
-  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen','atajoScriptId','atajoDeploymentId'];
+  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','ocultarTC','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen','atajoScriptId','atajoDeploymentId'];
   const SHEET_ID_RE = /^[A-Za-z0-9_-]{20,100}$/;
   function safeMergeSettings(target, parsed){
     if(!parsed || typeof parsed !== 'object') return target;
@@ -596,6 +596,8 @@
     });
     target.sheetId = SHEET_ID_RE.test(target.sheetId || '') ? target.sheetId : '';
     target.ocultar = !!target.ocultar;
+    // ocultarTC (total de tarjetas) es independiente; si no existe aún, hereda el valor anterior.
+    target.ocultarTC = target.ocultarTC === undefined ? target.ocultar : !!target.ocultarTC;
     target.tcActivado = target.tcActivado === undefined ? undefined : !!target.tcActivado;
     // Instalaciones anteriores no tienen syncActivo: si ya tenían hoja, siguen conectadas.
     target.syncActivo = target.syncActivo === undefined ? !!target.sheetId : !!target.syncActivo;
@@ -1179,17 +1181,23 @@
   }
 
   // ---------- Render ----------
+  // Cada saldo se oculta por separado: el ojo del total solo oculta el total, y el ojo de
+  // cada cuenta o tarjeta solo oculta esa cuenta o tarjeta (y los montos de sus movimientos).
+  function montoOculto(origen, m){
+    if(origen === 'tc'){ const t = data.tarjetas.find(x=>x.nombre===m.tarjeta); return !!(t && t.oculto); }
+    const c = data.cuentas.find(x=>x.nombre===m.cuenta); return !!(c && c.oculto);
+  }
   function renderTarjetas(){
     const totalTC = data.tarjetas.filter(t=>t.incluirTotal).reduce((a,t)=>a+cupoDisponible(t.nombre),0);
-    document.getElementById('totalTC').textContent = settings.ocultar ? '•••••••' : fmt(totalTC);
+    document.getElementById('totalTC').textContent = settings.ocultarTC ? '•••••••' : fmt(totalTC);
     document.getElementById('tarjetasCount').textContent =
       data.tarjetas.length ? data.tarjetas.length + ' tarjeta' + (data.tarjetas.length>1?'s':'') + ' · ' + data.tarjetas.filter(t=>t.incluirTotal).length + ' en el total' : 'Sin tarjetas todavía';
-    pintarOjo(document.getElementById('btnEyeTC'), settings.ocultar);
+    pintarOjo(document.getElementById('btnEyeTC'), settings.ocultarTC);
 
     const grid = document.getElementById('tarjetasGrid');
     grid.innerHTML = '';
     data.tarjetas.forEach(t=>{
-      const oculto = settings.ocultar || t.oculto;
+      const oculto = !!t.oculto;
       const color = safeColor(t.color);
       const cupo = cupoDisponible(t.nombre);
       const el = document.createElement('div');
@@ -1241,7 +1249,7 @@
               <div class="mov-desc">${escapeHtml(m.descripcion) || m.tipo}</div>
               <div class="mov-meta">${escapeHtml(m.tarjeta)} · ${escapeHtml(m.fechaLabel)}</div>
             </div>
-            <div class="mov-amt ${cls} num">${settings.ocultar?'••••':(sign+' '+numFmt(m.monto))}</div>
+            <div class="mov-amt ${cls} num">${montoOculto('tc', m)?'••••':(sign+' '+numFmt(m.monto))}</div>
           </div></div>`;
         }).join('');
       }
@@ -1259,7 +1267,7 @@
     grid.innerHTML = '';
     data.cuentas.forEach(c=>{
       const s = saldoCuenta(c.nombre);
-      const oculto = settings.ocultar || c.oculto;
+      const oculto = !!c.oculto;
       const color = safeColor(c.color);
       const el = document.createElement('div');
       el.className = 'cuenta-card' + (c.incluirTotal ? '' : ' excluded');
@@ -1274,7 +1282,7 @@
         </div>
         <div class="nombre">${escapeHtml(c.nombre)}</div>
         <div class="saldo num" style="color:${s<0?'var(--down)':'var(--ink)'}">${oculto?'••••':fmt(s)}</div>
-        ${c.rendimiento?'<span class="badge">'+escapeHtml(Number(c.rendimiento.ea))+'% EA</span>':''}
+        ${c.rendimiento?'<span class="badge">'+escapeHtml(mostrarTasa(c.rendimiento.ea) || '0')+'% EA</span>':''}
       `;
       el.onclick = ()=>openEditCuenta(c.id);
       el.querySelector('.cuenta-eye').onclick = (ev)=>{
@@ -1308,7 +1316,7 @@
             <div class="mov-desc">${escapeHtml(m.descripcion) || m.tipo}</div>
             <div class="mov-meta">${escapeHtml(m.cuenta)} · ${escapeHtml(m.fechaLabel)}${m.categoria?' · '+escapeHtml(m.categoria):''}</div>
           </div>
-          <div class="mov-amt ${cls} num">${settings.ocultar?'••••':(sign+' '+numFmt(m.monto))}</div>
+          <div class="mov-amt ${cls} num">${montoOculto('cuenta', m)?'••••':(sign+' '+numFmt(m.monto))}</div>
         </div></div>`;
       }).join('');
     }
@@ -1401,7 +1409,7 @@
     saveSettingsLS(); render();
   };
   document.getElementById('btnEyeTC').onclick = ()=>{
-    settings.ocultar = !settings.ocultar;
+    settings.ocultarTC = !settings.ocultarTC;
     saveSettingsLS(); render();
   };
 
@@ -1491,6 +1499,7 @@
         data: data,
         preferencias: {
           ocultar: !!settings.ocultar,
+          ocultarTC: !!settings.ocultarTC,
           tcActivado: !!settings.tcActivado,
           sheetId: settings.sheetId || null,
           columnMap: settings.columnMap || {}
@@ -1585,7 +1594,7 @@
 
       data = limpio;
       const p = (parsed.preferencias && typeof parsed.preferencias === 'object') ? parsed.preferencias : {};
-      const prefs = { ocultar: !!p.ocultar, tcActivado: !!p.tcActivado || limpio.tarjetas.length > 0 };
+      const prefs = { ocultar: !!p.ocultar, ocultarTC: p.ocultarTC === undefined ? !!p.ocultar : !!p.ocultarTC, tcActivado: !!p.tcActivado || limpio.tarjetas.length > 0 };
       // Solo se acepta un sheetId con formato válido; si la copia no trae uno, se
       // conserva la hoja con la que este dispositivo ya estaba conectado.
       if(typeof p.sheetId === 'string' && SHEET_ID_RE.test(p.sheetId) && p.sheetId !== settings.sheetId){
@@ -3092,7 +3101,7 @@ showToast(r.mensaje);
     const esEntrada = m.tipo === 'Ingreso' || m.tipo === 'Pago';
     document.getElementById('detTitulo').textContent = m.tipo + (origen === 'tc' ? ' de tarjeta' : '');
     const monto = document.getElementById('detMonto');
-    monto.textContent = settings.ocultar ? '••••' : (esEntrada ? '+ ' : '− ') + fmt(m.monto);
+    monto.textContent = montoOculto(origen, m) ? '••••' : (esEntrada ? '+ ' : '− ') + fmt(m.monto);
     monto.className = 'det-monto num ' + (esEntrada ? 'in' : 'out');
     const filas = [
       [origen === 'tc' ? 'Tarjeta' : 'Cuenta', origen === 'tc' ? m.tarjeta : m.cuenta],
