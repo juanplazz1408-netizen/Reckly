@@ -1,7 +1,10 @@
-// Reckly · Registro rápido (lo abre el atajo del iPhone con "Mostrar página web").
-// Recibe la URL de la bandeja y su clave en el fragmento #c=<base64url(JSON)>: el
-// fragmento nunca viaja a ningún servidor. Envía el movimiento directo a la bandeja
-// del usuario; Reckly lo importa la próxima vez que se abra.
+// Reckly · Registro rápido. Dos formas de abrirlo:
+// - iPhone (atajo "Mostrar página web"): recibe la URL de la bandeja y su clave en el
+//   fragmento #c=<base64url(JSON)> (nunca viaja a ningún servidor) y envía el movimiento a
+//   la bandeja del usuario; Reckly lo importa la próxima vez que se abra.
+// - Android (botón "Registrar movimiento" de la app instalada, sin #c=): la página se abre
+//   dentro de la propia Reckly y comparte su almacenamiento. Las cuentas se leen de ahí y
+//   el movimiento queda en una cola local que Reckly importa al abrirse. Sin internet ni bandeja.
 (function(){
   'use strict';
   const URL_RE = /^https:\/\/script\.google\.com\/(?:a\/macros\/[A-Za-z0-9.-]{1,100}\/|macros\/)s\/[A-Za-z0-9_-]{20,200}\/exec$/;
@@ -13,6 +16,8 @@
   };
   const $ = id => document.getElementById(id);
   let config = null, tipo = 'Egreso', cuenta = '';
+  let local = false, cuentasLocales = [];
+  const COLA = 'reckly-rapido-cola';
 
   // ---- Configuración desde el fragmento ----
   try{
@@ -25,7 +30,21 @@
       if(c && URL_RE.test(c.u) && CLAVE_RE.test(c.k)) config = { url: c.u, clave: c.k };
     }
   }catch(e){ config = null; }
-  if(!config){ $('vistaError').hidden = false; return; }
+  if(!config){
+    try{
+      const d = JSON.parse(localStorage.getItem('finanzas-data') || 'null');
+      if(d && Array.isArray(d.cuentas)){
+        cuentasLocales = d.cuentas.map(c=>c && c.nombre).filter(n=>typeof n === 'string' && n).slice(0, 200);
+        local = true;
+      }
+    }catch(e){ local = false; }
+  }
+  if(!config && !local){ $('vistaError').hidden = false; return; }
+  if(local){
+    $('nota').textContent = 'Se agrega a Reckly en cuanto la abras.';
+    $('abrirReckly').hidden = false;
+    $('abrirReckly').onclick = ()=>{ location.href = 'index.html'; };
+  }
   $('vistaForm').hidden = false;
 
   // ---- Utilidades ----
@@ -88,7 +107,7 @@
     box.textContent = '';
     if(!lista.length){
       const d = document.createElement('div'); d.className = 'cargando';
-      d.textContent = 'Abre Reckly una vez para que tus cuentas aparezcan aquí.';
+      d.textContent = local ? 'Primero crea una cuenta en Reckly.' : 'Abre Reckly una vez para que tus cuentas aparezcan aquí.';
       box.appendChild(d); return;
     }
     const ultima = leerLocal('cuenta');
@@ -102,6 +121,7 @@
     });
   }
   function cargarCuentas(){
+    if(local){ pintarCuentas(cuentasLocales); return; }
     bandeja({ accion: 'cuentas' })
       .then(j=> pintarCuentas(Array.isArray(j.cuentas) ? j.cuentas.filter(c=>typeof c === 'string').slice(0, 200) : []))
       .catch(e=>{
@@ -123,12 +143,27 @@
     const g = $('guardar');
     g.disabled = true; g.textContent = 'Guardando…'; msg.textContent = '';
     try{
-      const j = await bandeja({ accion: 'agregar', tipo, cuenta, monto, desc: $('desc').value.trim().slice(0, 200), cat: $('categoria').value });
+      const mov = { tipo, cuenta, monto, desc: $('desc').value.trim().slice(0, 200), cat: $('categoria').value };
+      let texto;
+      if(local){
+        // Cola local que Reckly importa al abrirse (máximo 100 pendientes).
+        let cola = [];
+        try{ cola = JSON.parse(localStorage.getItem(COLA) || '[]'); }catch(e){ cola = []; }
+        if(!Array.isArray(cola)) cola = [];
+        if(cola.length >= 100) throw new Error('Hay muchos movimientos sin pasar a Reckly. Ábrela para que los agregue.');
+        cola.push(Object.assign({ id: crypto.randomUUID(), fecha: new Date().toISOString() }, mov));
+        try{ localStorage.setItem(COLA, JSON.stringify(cola)); }
+        catch(e){ throw new Error('No se pudo guardar en este teléfono. Abre Reckly y regístralo desde ahí.'); }
+        texto = (tipo === 'Egreso' ? 'Egreso' : 'Ingreso') + ' de $ ' + monto.toLocaleString('es-CO', monto % 1 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumFractionDigits: 0 }) + ' en ' + cuenta + '. Se agrega a Reckly en cuanto la abras.';
+      } else {
+        const j = await bandeja(Object.assign({ accion: 'agregar' }, mov));
+        texto = String(j.mensaje || '').replace(/^✅\s*/, '') + ' Ya puedes cerrar esta ventana.';
+      }
       guardarLocal('cuenta', cuenta);
       $('vistaForm').hidden = true;
       $('vistaExito').hidden = false;
       $('exitoTitulo').textContent = tipo === 'Egreso' ? 'Egreso guardado' : 'Ingreso guardado';
-      $('exitoTexto').textContent = String(j.mensaje || '').replace(/^✅\s*/, '') + ' Ya puedes cerrar esta ventana.';
+      $('exitoTexto').textContent = texto;
     }catch(e){
       msg.textContent = e.message;
     }finally{

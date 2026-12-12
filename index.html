@@ -47,7 +47,8 @@
     /* 26px arriba: en el iPhone (iOS 26) el sistema difumina una franja fina justo debajo de
        la hora; con este margen el logo y los botones quedan fuera de ella y se ven nítidos. */
     padding:calc(26px + env(safe-area-inset-top)) 14px 96px;
-    min-height:100vh; background:var(--paper);
+    /* dvh: alto real de la pantalla en Android (sin contar barras que aparecen y desaparecen). */
+    min-height:100vh; min-height:100dvh; background:var(--paper);
   }
   .num{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; font-variant-numeric:tabular-nums; font-feature-settings:'tnum' 1;}
 
@@ -243,7 +244,15 @@
   .lock-screen{position:fixed; inset:0; z-index:95; display:none; align-items:center; justify-content:center; padding:24px; background:linear-gradient(160deg, var(--ink) 40%, #0f3d34);}
   html.bloqueada .lock-screen{display:flex;}
   html.bloqueada #app, html.bloqueada .sheet-overlay:not(.secreto-overlay), html.bloqueada .error-overlay, html.bloqueada .toast{visibility:hidden !important;}
-  html.privacidad #app, html.privacidad .sheet-overlay, html.privacidad .error-overlay{filter:blur(22px);}
+  /* Privacidad al salir de la app (vista previa del selector de apps): en vez de difuminar
+     el contenido (en Android el difuminado dejaba bordes blancos, como recortado), se muestra
+     una pantalla limpia de marca que cubre todo. Sin fondo mientras está oculta: en iOS 26 un
+     elemento fijo pegado arriba tiñe la barra de estado aunque sea invisible. */
+  .privacy-cover{position:fixed; inset:0; z-index:96; display:none; flex-direction:column; align-items:center; justify-content:center; gap:12px; pointer-events:none;}
+  html.privacidad .privacy-cover{display:flex; background:linear-gradient(160deg, var(--ink) 40%, #0f3d34);}
+  .privacy-cover img{width:76px; height:76px; border-radius:20px; box-shadow:0 10px 30px rgba(0,0,0,.35);}
+  .privacy-cover span{color:#fff; font-size:17px; font-weight:800; letter-spacing:-.01em; opacity:.92;}
+  html.privacidad #app, html.privacidad .sheet-overlay, html.privacidad .error-overlay, html.privacidad .toast{visibility:hidden !important;}
   .lock-box{width:100%; max-width:320px; text-align:center; color:#fff; display:flex; flex-direction:column; gap:12px;}
   .lock-logo{width:56px; height:56px; border-radius:16px; background:rgba(255,255,255,.1); color:var(--mint); font-size:26px; font-weight:800; display:flex; align-items:center; justify-content:center; margin:0 auto 6px;}
   .lock-box h2{margin:0; font-size:19px;}
@@ -338,6 +347,10 @@
   .plat-tabs{display:flex; gap:6px; background:var(--line); padding:4px; border-radius:12px; margin:6px 0 14px;}
   .plat-tab{flex:1; border:none; background:transparent; padding:10px; border-radius:9px; font-size:13.5px; font-weight:700; color:var(--ink-soft); cursor:pointer;}
   .plat-tab.active{background:var(--card); color:var(--ink); box-shadow:0 1px 3px rgba(21,34,56,.12);}
+  .and-botones{display:flex; justify-content:center; gap:22px; margin:10px 0 4px;}
+  .and-botones div{display:flex; flex-direction:column; align-items:center; gap:5px; font-size:11.5px; font-weight:700; color:var(--ink-soft);}
+  .and-botones img{width:48px; height:48px; border-radius:50%; box-shadow:0 3px 8px rgba(21,34,56,.18);}
+
   .atajo-lugares{font-size:12.5px; color:var(--ink-soft); line-height:1.55; padding-left:16px; margin:8px 0 0;}
   .atajo-lugares li{margin-bottom:8px;}
   .android-link{display:flex; align-items:center; justify-content:center; text-decoration:none; margin-top:8px; padding:12px; border:1px solid var(--mint-deep); color:var(--mint-deep); font-weight:700;}
@@ -555,7 +568,7 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div id="appBuild" data-build="2026-12-11-33" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-33</div>
+    <div id="appBuild" data-build="2026-12-11-36" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-36</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>
@@ -597,7 +610,11 @@
 <div class="sheet-overlay" id="overlayAtajo">
   <div class="sheet">
     <h2>⚡ Botones rápidos</h2>
-    <div class="atajo-nota">Registra un gasto o un ingreso en segundos desde el Centro de Control, un widget o los Ajustes rápidos, sin abrir Reckly.</div>
+    <div class="atajo-nota" id="atajoIntro">Registra un gasto o un ingreso en segundos desde el Centro de Control, un widget o los Ajustes rápidos, sin abrir Reckly.</div>
+    <div class="plat-tabs" role="tablist">
+      <button class="plat-tab" data-plat="ios" role="tab">iPhone</button>
+      <button class="plat-tab" data-plat="android" role="tab">Android</button>
+    </div>
     <div class="atajo-estado" id="atajoEstado"></div>
 
     <!-- PASO 1: bandeja -->
@@ -649,11 +666,6 @@
       </details>
     </section>
 
-    <div class="plat-tabs requiere-bandeja" role="tablist">
-      <button class="plat-tab" data-plat="ios" role="tab">iPhone</button>
-      <button class="plat-tab" data-plat="android" role="tab">Android</button>
-    </div>
-
     <!-- iPhone: pasos 2 y 3 -->
     <div id="panelIos" class="requiere-bandeja">
       <section class="paso">
@@ -703,39 +715,53 @@
       </section>
     </div>
 
-    <!-- Android: pasos 2 y 3 -->
+    <!-- Android: botones en la pantalla de inicio, sin instalar ninguna otra app.
+         Usan los accesos directos de la propia Reckly (manifest.json "shortcuts"). -->
     <div id="panelAndroid" style="display:none;">
-      <section class="paso requiere-bandeja">
+      <section class="paso">
         <div class="paso-cab">
-          <span class="paso-num">2</span>
+          <span class="paso-num" id="andNum1">A</span>
           <div>
-            <div class="paso-titulo">Crea el botón (automático)</div>
-            <div class="paso-sub">Con la app gratuita <b>HTTP Shortcuts</b>. Reckly arma el botón por ti.</div>
+            <div class="paso-titulo">Instala Reckly como app</div>
+            <div class="paso-sub" id="andInstalarTxt">Así aparece con su propio ícono en tu teléfono, y con él tu botón rápido.</div>
           </div>
         </div>
-        <ol class="mini-pasos grandes">
-          <li>Instala HTTP Shortcuts: <button class="mini-copy" id="btnAndroidPlay">Abrir Google Play ↗</button></li>
-          <li>Vuelve aquí y toca:
-            <button class="btn primary btn-ancho" id="btnAndroidPreparar" style="margin-top:8px;">⚡ Crear mi botón</button>
-            <a class="btn ghost android-link" id="lnkAndroidImport" href="#" style="display:none;">↗ Abrir en HTTP Shortcuts</a>
-          </li>
-          <li>Toca <b>Abrir en HTTP Shortcuts</b> y acepta la importación. ¡Listo!</li>
-        </ol>
+        <button class="btn primary btn-ancho" id="btnInstalarApp" style="display:none;">📲 Instalar Reckly</button>
+        <div class="paso-sub" id="andInstalarManual" style="margin:6px 2px 0; display:none;">En Chrome toca el menú <b>⋮</b> (arriba a la derecha) › <b>Instalar app</b> o <b>Agregar a la pantalla principal</b>.</div>
       </section>
       <section class="paso">
         <div class="paso-cab">
-          <span class="paso-num">3</span>
+          <span class="paso-num">B</span>
           <div>
-            <div class="paso-titulo">Ponlo a la mano</div>
-            <div class="paso-sub">Elige uno o varios lugares.</div>
+            <div class="paso-titulo">Pon el botón en tu pantalla de inicio</div>
+            <div class="paso-sub">Sin descargar nada más. Un toque abre el formulario rápido de ingresos y egresos, igual que en el iPhone.</div>
           </div>
         </div>
-        <div class="lugar requiere-bandeja"><b>Ajustes rápidos</b><p>Desliza dos veces desde arriba › ✏️ <b>Editar</b> › arrastra el mosaico de <b>HTTP Shortcuts</b> a tus mosaicos.</p></div>
-        <div class="lugar requiere-bandeja"><b>Widget</b><p>Mantén presionada la pantalla de inicio › <b>Widgets</b> › <b>HTTP Shortcuts</b> › elige <b>Registrar movimiento</b>.</p></div>
-        <div class="lugar"><b>Accesos en el ícono de Reckly</b> <span>sin configurar nada</span><p>Mantén presionado el ícono de Reckly: aparecen <b>Registrar egreso</b> e <b>Registrar ingreso</b>. Arrástralos a tu pantalla de inicio.</p></div>
+        <ol class="mini-pasos grandes">
+          <li><b>Mantén presionado</b> el ícono de Reckly en tu pantalla de inicio.</li>
+          <li>Aparece <b>Registrar movimiento</b>. <b>Mantén presionado</b> ese botón y <b>arrástralo</b> a un espacio libre. ¡Listo!</li>
+        </ol>
+        <div class="and-botones" aria-hidden="true">
+          <div><img src="atajo-movimiento.png" alt=""><span>Registrar movimiento</span></div>
+        </div>
+        <div class="paso-sub" style="margin:8px 2px 0;">Eliges Egreso o Ingreso, el monto, la cuenta y (si quieres) la categoría. Funciona sin internet: el movimiento se agrega a Reckly en cuanto la abras.</div>
+        <button class="btn ghost btn-ancho" id="btnProbarRapidoAndroid" style="margin-top:8px;">👀 Ver cómo se verá</button>
       </section>
+      <details class="atajo-mas" id="andOpcional">
+        <summary>Opcional: en Ajustes rápidos o en un widget</summary>
+        <div id="andBandejaLugar"></div>
+        <div class="paso-sub" style="margin:8px 2px;">Android solo deja poner botones de una página web en la pantalla de inicio. Para tenerlos en los <b>Ajustes rápidos</b> (deslizando desde arriba) o en un <b>widget</b> hace falta la app gratuita <b>HTTP Shortcuts</b>.</div>
+        <ol class="mini-pasos grandes requiere-bandeja">
+          <li>Instala HTTP Shortcuts: <button class="mini-copy" id="btnAndroidPlay">Abrir Google Play ↗</button></li>
+          <li>Vuelve aquí y toca:
+            <button class="btn ghost btn-ancho" id="btnAndroidPreparar" style="margin-top:8px;">⚡ Crear mi botón</button>
+            <a class="btn ghost android-link" id="lnkAndroidImport" href="#" style="display:none;">↗ Abrir en HTTP Shortcuts</a>
+          </li>
+          <li>Toca <b>Abrir en HTTP Shortcuts</b> y acepta la importación.</li>
+          <li><b>Ajustes rápidos:</b> desliza dos veces desde arriba › ✏️ <b>Editar</b> › arrastra el mosaico de HTTP Shortcuts. <b>Widget:</b> mantén presionada la pantalla de inicio › <b>Widgets</b> › HTTP Shortcuts.</li>
+        </ol>
+      </details>
     </div>
-
     <div class="sheet-actions">
       <button class="btn primary" id="closeAtajo">Listo</button>
     </div>
@@ -1111,6 +1137,7 @@
 </div>
 
 <!-- Pantalla de bloqueo -->
+<div class="privacy-cover" aria-hidden="true"><img src="icon-192.png" alt=""><span>Reckly</span></div>
 <div class="lock-screen" id="lockScreen" role="dialog" aria-modal="true" aria-labelledby="lockTitulo">
   <div class="lock-box">
     <div class="lock-logo">$</div>
@@ -1156,6 +1183,6 @@
 
 <!-- "?v=" con la versión: cuando hay una versión nueva, el navegador descarga el app.js nuevo
      en lugar de usar el guardado en caché. Debe coincidir con data-build de #appBuild. -->
-<script src="app.js?v=2026-12-11-33"></script>
+<script src="app.js?v=2026-12-11-36"></script>
 </body>
 </html>

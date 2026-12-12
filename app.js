@@ -477,7 +477,7 @@
     location.reload();
   };
 
-  // Privacidad: al salir de la app el contenido se difumina (la vista previa del
+  // Privacidad: al salir de la app el contenido se cubre con una pantalla de marca (la vista previa del
   // selector de apps no muestra saldos) y, si pasó el tiempo elegido, se bloquea.
   document.addEventListener('visibilitychange', ()=>{
     if(document.visibilityState === 'hidden'){
@@ -2749,7 +2749,7 @@ function salida_(obj) {
         importarBandeja({ forzar: true, silencioso: true });
         sincronizarCuentasBandeja(true);
         showToast('✅ Bandeja lista. Sigue con el paso 2');
-        setTimeout(()=>{ const pt = document.querySelector('#overlayAtajo .plat-tabs'); if(pt) pt.scrollIntoView({behavior:'smooth', block:'start'}); }, 300);
+        setTimeout(()=>{ const pt = document.querySelector(plataformaActual === 'android' ? '#panelAndroid' : '#panelIos'); if(pt) pt.scrollIntoView({behavior:'smooth', block:'start'}); }, 300);
       })
       .catch(e=>{
         const x = explicarErrorInstalacion(e);
@@ -3082,6 +3082,62 @@ showToast(r.mensaje);
   });
   document.getElementById('btnAndroidPlay').onclick = ()=>{ window.open(HS_PLAY, '_blank', 'noopener'); };
 
+  // ---------- Botón rápido de Android (rapido.html dentro de la app instalada) ----------
+  // El formulario rápido deja los movimientos en una cola del mismo teléfono; aquí se
+  // validan igual que los de la bandeja y se agregan. Los de una cuenta que no existe se
+  // quedan en la cola hasta que la cuenta exista.
+  const COLA_RAPIDO_KEY = 'reckly-rapido-cola';
+  const RAPIDO_ID_RE = /^[a-f0-9-]{8,40}$/;
+  function importarRapidoLocal(){
+    if(bloqueada){ cuandoDesbloqueada('rapidoLocal', importarRapidoLocal); return; }
+    let lista = readJson(localStorage.getItem(COLA_RAPIDO_KEY));
+    if(!Array.isArray(lista) || !lista.length) return;
+    lista = lista.slice(0, 100);
+    const quedan = [], nuevos = [], sinCuenta = new Set();
+    lista.forEach(r=>{
+      if(!r || typeof r !== 'object') return;
+      const id = String(r.id || '').toLowerCase();
+      if(!RAPIDO_ID_RE.test(id)) return;
+      const movId = ('r' + id.replace(/-/g, '')).slice(0, 40);
+      if(data.movimientos.some(m=>m.id === movId)) return; // ya importado
+      const tipo = r.tipo === 'Ingreso' || r.tipo === 'Egreso' ? r.tipo : '';
+      const monto = safePositiveAmount(r.monto);
+      if(!tipo || !monto) return; // dañado: se descarta
+      const nombre = cleanText(String(r.cuenta || ''), 60);
+      const cuenta = data.cuentas.find(c=>c.nombre === nombre);
+      if(!cuenta){ if(nombre) sinCuenta.add(nombre); quedan.push(r); return; }
+      let fecha = safeDate(r.fecha);
+      if(new Date(fecha).getTime() > Date.now() + 60000) fecha = new Date().toISOString();
+      const m = { id: movId, tipo, cuenta: cuenta.nombre, monto,
+        descripcion: cleanText(String(r.desc || '')), categoria: categoriaValida(tipo, cleanText(String(r.cat || ''), 60)), groupId: null,
+        fecha, fechaLabel: new Date(fecha).toLocaleDateString('es-CO', {day:'2-digit', month:'short'}) };
+      data.movimientos.push(m);
+      nuevos.push(m);
+    });
+    if(nuevos.length){
+      save();
+      nuevos.forEach(m=>encolarMovimientoSheet(m));
+      render();
+      programarSync();
+      logSecurityEvent('rapido_importado', nuevos.length + ' movimiento(s)');
+    }
+    try{
+      if(quedan.length) localStorage.setItem(COLA_RAPIDO_KEY, JSON.stringify(quedan));
+      else localStorage.removeItem(COLA_RAPIDO_KEY);
+    }catch(e){}
+    const avisos = [];
+    if(nuevos.length){
+      avisos.push(nuevos.length === 1 ? '⚡ Movimiento del botón rápido agregado' : '⚡ ' + nuevos.length + ' movimientos del botón rápido agregados');
+      const negativas = [...new Set(nuevos.map(m=>m.cuenta))].filter(n=>saldoCuenta(n) < 0);
+      if(negativas.length) avisos.push('quedó saldo negativo en ' + negativas.join(', '));
+    }
+    if(sinCuenta.size) avisos.push('hay movimientos del botón rápido para una cuenta que no existe (' + [...sinCuenta].join(', ') + ')');
+    if(avisos.length) showToast(avisos.join(' · '));
+  }
+  document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'visible') importarRapidoLocal(); });
+  // Si el formulario rápido se usó en otra pestaña con Reckly abierta.
+  window.addEventListener('storage', e=>{ if(e.key === COLA_RAPIDO_KEY && e.newValue) importarRapidoLocal(); });
+
   // ---------- Accesos directos del ícono (Android) y ?nuevo= ----------
   // manifest.json declara "Registrar egreso" / "Registrar ingreso"; abren Reckly con
   // el formulario listo. Solo se acepta exactamente "egreso" o "ingreso".
@@ -3090,12 +3146,49 @@ showToast(r.mensaje);
     const v = p.get('nuevo');
     if(v === null) return;
     history.replaceState({}, '', window.location.pathname);
-    if(v !== 'egreso' && v !== 'ingreso') return;
+    if(v !== 'egreso' && v !== 'ingreso' && v !== 'compra') return;
+    if(v === 'compra'){
+      if(!settings.tcActivado || !data.tarjetas.length){ showToast('Primero activa y agrega una tarjeta de crédito'); return; }
+      document.getElementById('btnAddMovTC').click();
+      document.getElementById('tcTipoCompra').click();
+      setTimeout(()=>{ try{ document.getElementById('inMovTCMonto').focus(); }catch(e){} }, 300);
+      return;
+    }
     if(!data.cuentas.length){ showToast('Primero agrega una cuenta'); return; }
     document.getElementById(v === 'egreso' ? 'tipoEgreso' : 'tipoIngreso').click();
     document.getElementById('btnAddMov').click();
     setTimeout(()=>{ try{ document.getElementById('inMovMonto').focus(); }catch(e){} }, 300);
   }
+
+  // ---------- Android: instalar Reckly como app ----------
+  // Los botones de Android son los accesos directos de la propia Reckly (manifest.json):
+  // al mantener presionado su ícono aparecen Egreso / Ingreso / Compra, y se pueden
+  // arrastrar a la pantalla de inicio. Solo hace falta que Reckly esté instalada.
+  let eventoInstalar = null, instaladaEnSesion = false;
+  const appInstalada = ()=> instaladaEnSesion || (window.matchMedia && (matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: minimal-ui)').matches)) || navigator.standalone === true;
+  function renderInstalarAndroid(){
+    const inst = appInstalada();
+    const num = document.getElementById('andNum1');
+    num.textContent = inst ? '✓' : 'A';
+    num.classList.toggle('hecho', inst);
+    document.getElementById('andInstalarTxt').textContent = inst
+      ? 'Ya está instalada. Sigue con el paso B desde tu pantalla de inicio.'
+      : 'Así aparece con su propio ícono en tu teléfono, y con él tu botón rápido.';
+    document.getElementById('btnInstalarApp').style.display = !inst && eventoInstalar ? 'flex' : 'none';
+    document.getElementById('andInstalarManual').style.display = !inst && !eventoInstalar ? 'block' : 'none';
+  }
+  window.addEventListener('beforeinstallprompt', e=>{ e.preventDefault(); eventoInstalar = e; renderInstalarAndroid(); });
+  window.addEventListener('appinstalled', ()=>{
+    eventoInstalar = null; instaladaEnSesion = true; renderInstalarAndroid();
+    showToast('📲 Reckly quedó instalada. Mantén presionado su ícono para ver tus botones');
+  });
+  document.getElementById('btnProbarRapidoAndroid').onclick = ()=>{ window.open('rapido.html', '_blank', 'noopener'); };
+  document.getElementById('btnInstalarApp').onclick = async ()=>{
+    if(!eventoInstalar){ renderInstalarAndroid(); return; }
+    const ev = eventoInstalar; eventoInstalar = null;
+    try{ await ev.prompt(); await ev.userChoice; }catch(e){}
+    renderInstalarAndroid();
+  };
 
   // ---------- Pestañas iPhone / Android ----------
   function plataformaDetectada(){
@@ -3103,7 +3196,20 @@ showToast(r.mensaje);
     if(/android/i.test(ua)) return 'android';
     return 'ios';
   }
+  let plataformaActual = 'ios';
   function mostrarPlataforma(p){
+    plataformaActual = p;
+    // En Android los botones no necesitan la bandeja: su paso se muestra dentro de la parte
+    // opcional (Ajustes rápidos / widget). En iPhone vuelve a ser el paso 1.
+    const paso1 = document.getElementById('paso1');
+    const and = p === 'android';
+    if(and) document.getElementById('andBandejaLugar').appendChild(paso1);
+    else document.getElementById('atajoEstado').after(paso1);
+    document.getElementById('atajoEstado').style.display = and ? 'none' : '';
+    document.getElementById('atajoIntro').textContent = and
+      ? 'Registra un gasto o un ingreso con un solo botón en tu pantalla de inicio, igual que en el iPhone. No hay que instalar ninguna otra app.'
+      : 'Registra un gasto o un ingreso en segundos desde el Centro de Control, un widget o la pantalla bloqueada, sin abrir Reckly.';
+    if(and) renderInstalarAndroid();
     document.querySelectorAll('.plat-tab').forEach(b=>{
       const on = b.dataset.plat === p;
       b.classList.toggle('active', on);
@@ -5286,4 +5392,6 @@ showToast(r.mensaje);
   setTimeout(()=>comprobarActualizacion({ forzar: true }), 2500);
   // Trae los movimientos que el atajo del iPhone dejó en la bandeja.
   importarBandeja({forzar:true, silencioso:true});
+  // Y los del botón rápido de Android (cola en este mismo teléfono).
+  setTimeout(importarRapidoLocal, 120);
 })();

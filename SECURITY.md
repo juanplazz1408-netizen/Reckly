@@ -283,6 +283,13 @@ Controles:
 - **Rotación / revocación**: "Desactivar atajo" en la pantalla del Atajo borra la URL y la clave; la siguiente configuración genera una clave nueva. Para invalidar la clave vieja hay que pegar el código nuevo y volver a implementar (o archivar la implementación en Apps Script › Implementar › Administrar implementaciones).
 - Si la clave se filtra, alguien podría **agregar** movimientos falsos a la bandeja y **leer** los que aún no se importaron (nunca el resto de la hoja). Respuesta: desactivar, generar clave nueva y volver a implementar.
 
+#### Botón rápido de Android (sin bandeja ni apps de terceros)
+
+- `manifest.json` declara un solo acceso directo, **Registrar movimiento** → `rapido.html` (sin `#c=`). Con Reckly instalada desde Chrome, la página se abre dentro de la app y comparte su almacenamiento (mismo origen).
+- En ese modo `rapido.js` lee **solo los nombres de las cuentas** de `finanzas-data` (nunca saldos) y guarda el movimiento en la cola local `reckly-rapido-cola` (máximo 100). No usa red, ni la bandeja, ni la clave.
+- Reckly importa la cola al abrirse o al volver a primer plano (`importarRapidoLocal`), con la misma validación que la bandeja: tipo, monto, cuenta existente, categoría válida, fecha no futura, id único (no se duplica). Los de una cuenta que no existe quedan en la cola. Con la app bloqueada, se importa al desbloquear.
+- **Riesgo aceptado**: igual que el atajo del iPhone, el formulario rápido no pide el PIN de Reckly. Solo permite **agregar** movimientos y muestra los nombres de las cuentas; no muestra saldos ni movimientos.
+
 ### 9.6 Intereses de cada noche (incluidos en la bandeja desde la versión 7)
 
 - **Qué hace**: un activador diario de Apps Script (entre las 0:00 y la 1:00 en la zona horaria del teléfono) suma el interés del día a las cuentas con rendimiento y agrega una fila en la pestaña **Saldos**. También actualiza el saldo total de **Resumen**. Funciona aunque Reckly esté cerrada. Usa la misma fórmula y el mismo redondeo de la app: interés compuesto diario `(1 + EA)^(1/365) − 1`, redondeado a centavos cada día.
