@@ -44,7 +44,9 @@
   .app{
     font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif; color:var(--ink);
     max-width:480px; margin:0 auto;
-    padding:calc(12px + env(safe-area-inset-top)) 14px 96px;
+    /* 26px arriba: en el iPhone (iOS 26) el sistema difumina una franja fina justo debajo de
+       la hora; con este margen el logo y los botones quedan fuera de ella y se ven nítidos. */
+    padding:calc(26px + env(safe-area-inset-top)) 14px 96px;
     min-height:100vh; background:var(--paper);
   }
   .num{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; font-variant-numeric:tabular-nums; font-feature-settings:'tnum' 1;}
@@ -352,8 +354,8 @@
   .legend-name{flex:1; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
   .legend-val{color:var(--ink-soft); font-size:11.5px; flex-shrink:0;}
   .range-tabs{display:flex; gap:6px; margin-bottom:12px;}
-  .range-tab, .range-tab-tc{flex:1; padding:7px; border-radius:8px; border:1px solid var(--line); background:var(--card); font-size:11.5px; font-weight:700; color:var(--ink-soft); cursor:pointer; text-align:center;}
-  .range-tab.active, .range-tab-tc.active{background:var(--ink); color:#fff; border-color:var(--ink);}
+  .range-tab, .range-tab-tc, .range-tab-cat, .range-tab-cattc{flex:1; padding:7px; border-radius:8px; border:1px solid var(--line); background:var(--card); font-size:11.5px; font-weight:700; color:var(--ink-soft); cursor:pointer; text-align:center;}
+  .range-tab.active, .range-tab-tc.active, .range-tab-cat.active, .range-tab-cattc.active{background:var(--ink); color:#fff; border-color:var(--ink);}
 </style>
 </head>
 <body>
@@ -417,12 +419,25 @@
         <div class="chart-card">
           <div class="range-tabs">
             <button class="range-tab" data-range="7">7D</button>
-            <button class="range-tab" data-range="30">30D</button>
-            <button class="range-tab active" data-range="365">1A</button>
+            <button class="range-tab active" data-range="30">30D</button>
+            <button class="range-tab" data-range="365">1A</button>
             <button class="range-tab" data-range="0">Todo</button>
           </div>
           <div class="chart-canvas-wrap"><canvas id="lineChart"></canvas></div>
           <div class="empty" id="lineEmpty" style="display:none;">Todavía no tienes cuentas para graficar.</div>
+        </div>
+
+        <div class="section-title">Gastos por categoría</div>
+        <div class="chart-card">
+          <div class="range-tabs">
+            <button class="range-tab-cat" data-rangecat="mes">Este mes</button>
+            <button class="range-tab-cat active" data-rangecat="30">30D</button>
+            <button class="range-tab-cat" data-rangecat="365">1A</button>
+            <button class="range-tab-cat" data-rangecat="0">Todo</button>
+          </div>
+          <div class="chart-canvas-wrap"><canvas id="catChart"></canvas></div>
+          <div class="empty" id="catEmpty" style="display:none;">Sin gastos en este periodo.</div>
+          <div id="catLegend"></div>
         </div>
       </div>
 
@@ -483,12 +498,25 @@
         <div class="chart-card">
           <div class="range-tabs">
             <button class="range-tab-tc" data-rangetc="7">7D</button>
-            <button class="range-tab-tc" data-rangetc="30">30D</button>
-            <button class="range-tab-tc active" data-rangetc="365">1A</button>
+            <button class="range-tab-tc active" data-rangetc="30">30D</button>
+            <button class="range-tab-tc" data-rangetc="365">1A</button>
             <button class="range-tab-tc" data-rangetc="0">Todo</button>
           </div>
           <div class="chart-canvas-wrap"><canvas id="lineChartTC"></canvas></div>
           <div class="empty" id="lineTCEmpty" style="display:none;">Agrega una tarjeta para ver esta gráfica.</div>
+        </div>
+
+        <div class="section-title">Compras por categoría</div>
+        <div class="chart-card">
+          <div class="range-tabs">
+            <button class="range-tab-cattc" data-rangecat="mes">Este mes</button>
+            <button class="range-tab-cattc active" data-rangecat="30">30D</button>
+            <button class="range-tab-cattc" data-rangecat="365">1A</button>
+            <button class="range-tab-cattc" data-rangecat="0">Todo</button>
+          </div>
+          <div class="chart-canvas-wrap"><canvas id="catChartTC"></canvas></div>
+          <div class="empty" id="catTCEmpty" style="display:none;">Sin compras en este periodo.</div>
+          <div id="catTCLegend"></div>
         </div>
       </div>
 
@@ -520,7 +548,7 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div id="appBuild" data-build="2026-12-11-28" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-28</div>
+    <div id="appBuild" data-build="2026-12-11-30" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-30</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>
@@ -936,6 +964,10 @@
       <label>Descripción (opcional)</label>
       <input type="text" id="inMovTCDesc" placeholder="Ej. Mercado, tecnología..." maxlength="200">
     </div>
+    <div class="field" id="fieldCategoriaTC">
+      <label>Categoría (opcional)</label>
+      <select id="inMovTCCategoria"></select>
+    </div>
 
     <div class="field" id="fieldPagoCuenta" style="display:none;">
       <label>¿Desde qué cuenta se paga?</label>
@@ -1077,6 +1109,6 @@
 
 <!-- "?v=" con la versión: cuando hay una versión nueva, el navegador descarga el app.js nuevo
      en lugar de usar el guardado en caché. Debe coincidir con data-build de #appBuild. -->
-<script src="app.js?v=2026-12-11-28"></script>
+<script src="app.js?v=2026-12-11-30"></script>
 </body>
 </html>

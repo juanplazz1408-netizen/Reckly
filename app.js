@@ -48,18 +48,38 @@
   const SAFE_EMOJIS = new Set(EMOJIS);
   const SAFE_FREQUENCIES = new Set(['una_vez','diaria','semanal','quincenal','mensual','anual']);
 
+  // Categorías cortas (una o dos palabras). "c" es su color en la gráfica por categoría.
+  // Si se cambian, actualizar también rapido.js (formulario del botón rápido).
   const CATEGORIAS_INGRESO = [
-    {v:'Sueldo', e:'💼'}, {v:'Freelance / Trabajo independiente', e:'💻'}, {v:'Negocio propio', e:'🏪'},
-    {v:'Arriendos recibidos', e:'🏠'}, {v:'Inversiones / Rendimientos', e:'📈'}, {v:'Regalo o ayuda familiar', e:'🎁'},
-    {v:'Devolución / Reembolso', e:'↩️'}, {v:'Venta de artículos', e:'🛒'}, {v:'Otro ingreso', e:'➕'}
+    {v:'Salario', e:'💼', c:'#159a80'}, {v:'Prima y bonos', e:'🎉', c:'#2dd4a7'}, {v:'Freelance', e:'💻', c:'#4f7cff'},
+    {v:'Negocio', e:'🏪', c:'#f59e0b'}, {v:'Rendimientos', e:'📈', c:'#0ea5e9'}, {v:'Arriendos', e:'🏠', c:'#8b5cf6'},
+    {v:'Ventas', e:'🛍️', c:'#ec4899'}, {v:'Reembolsos', e:'↩️', c:'#64748b'}, {v:'Regalos', e:'🎁', c:'#ef4444'},
+    {v:'Otros', e:'📦', c:'#94a3b8'}
   ];
   const CATEGORIAS_EGRESO = [
-    {v:'Vivienda', e:'🏠'}, {v:'Servicios públicos', e:'💡'}, {v:'Alimentación / Mercado', e:'🍽️'},
-    {v:'Transporte', e:'🚗'}, {v:'Educación', e:'🎓'}, {v:'Salud', e:'🏥'}, {v:'Entretenimiento', e:'🎬'},
-    {v:'Ropa y calzado', e:'👕'}, {v:'Cuidado personal', e:'💇'}, {v:'Suscripciones', e:'📱'},
-    {v:'Tecnología', e:'💻'}, {v:'Mascotas', e:'🐾'}, {v:'Viajes', e:'✈️'}, {v:'Regalos y donaciones', e:'🎁'},
-    {v:'Impuestos', e:'🧾'}, {v:'Otro gasto', e:'➕'}
+    {v:'Mercado', e:'🛒', c:'#159a80'}, {v:'Comida fuera', e:'🍔', c:'#f97316'}, {v:'Salidas', e:'🍻', c:'#eab308'},
+    {v:'Entretenimiento', e:'🎬', c:'#8b5cf6'}, {v:'Transporte', e:'🚌', c:'#3b82f6'}, {v:'Carro y moto', e:'⛽', c:'#1e40af'},
+    {v:'Vivienda', e:'🏠', c:'#0f766e'}, {v:'Servicios', e:'💡', c:'#06b6d4'}, {v:'Suscripciones', e:'📺', c:'#a855f7'},
+    {v:'Salud', e:'🏥', c:'#ef4444'}, {v:'Cuidado personal', e:'💇', c:'#ec4899'}, {v:'Ropa', e:'👕', c:'#f43f5e'},
+    {v:'Educación', e:'🎓', c:'#6366f1'}, {v:'Viajes', e:'✈️', c:'#0ea5e9'}, {v:'Regalos', e:'🎁', c:'#d946ef'},
+    {v:'Mascotas', e:'🐾', c:'#a16207'}, {v:'Deudas', e:'💳', c:'#475569'}, {v:'Otros', e:'📦', c:'#94a3b8'}
   ];
+  // Nombres de la versión anterior → categoría nueva (los movimientos guardados se pasan solos).
+  const CATEGORIAS_ANTES = {
+    Ingreso: { 'Sueldo':'Salario', 'Freelance / Trabajo independiente':'Freelance', 'Negocio propio':'Negocio',
+      'Arriendos recibidos':'Arriendos', 'Inversiones / Rendimientos':'Rendimientos', 'Regalo o ayuda familiar':'Regalos',
+      'Devolución / Reembolso':'Reembolsos', 'Venta de artículos':'Ventas', 'Otro ingreso':'Otros' },
+    Egreso: { 'Servicios públicos':'Servicios', 'Alimentación / Mercado':'Mercado', 'Ropa y calzado':'Ropa',
+      'Regalos y donaciones':'Regalos', 'Tecnología':'Otros', 'Impuestos':'Otros', 'Otro gasto':'Otros' }
+  };
+  // Devuelve la categoría válida para ese tipo ('' si no hay o no existe). Las compras de
+  // tarjeta usan las categorías de egresos.
+  function categoriaValida(tipo, cat){
+    const t = tipo === 'Ingreso' ? 'Ingreso' : 'Egreso';
+    const s = String(cat || '');
+    const v = hasOwn(CATEGORIAS_ANTES[t], s) ? CATEGORIAS_ANTES[t][s] : s;
+    return (t === 'Ingreso' ? CATEGORIAS_INGRESO : CATEGORIAS_EGRESO).some(c=>c.v === v) ? v : '';
+  }
   function poblarCategorias(selectId, tipo){
     const sel = document.getElementById(selectId);
     if(!sel) return;
@@ -569,7 +589,7 @@
       const monto = safePositiveAmount(item.monto);
       const frecuencia = SAFE_FREQUENCIES.has(item.frecuencia) ? item.frecuencia : '';
       if(!tipo || !monto || !frecuencia) return [];
-      return [{id:cleanText(item.id,40) || uid(), tipo, monto, descripcion:cleanText(item.descripcion), categoria:cleanText(item.categoria,60), frecuencia, inicio:safeDate(item.inicio), proxima:safeDate(item.proxima || item.inicio), activo:!!item.activo}];
+      return [{id:cleanText(item.id,40) || uid(), tipo, monto, descripcion:cleanText(item.descripcion), categoria:categoriaValida(tipo, cleanText(item.categoria,60)), frecuencia, inicio:safeDate(item.inicio), proxima:safeDate(item.proxima || item.inicio), activo:!!item.activo}];
     });
   }
   const DIA_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -596,7 +616,7 @@
     const movimientos = Array.isArray(raw.movimientos) ? raw.movimientos.slice(0,MAX_RECORDS).flatMap(m=>{
       const cuenta = safeKey(m && m.cuenta), monto = safePositiveAmount(m && m.monto);
       if(!cuenta || !monto || !['Ingreso','Egreso'].includes(m.tipo)) return [];
-      return [{id:cleanText(m.id,40) || uid(), tipo:m.tipo, cuenta, monto, descripcion:cleanText(m.descripcion), categoria:cleanText(m.categoria,60), groupId:cleanText(m.groupId,40) || null, fecha:safeDate(m.fecha), fechaLabel:cleanText(m.fechaLabel,20)}];
+      return [{id:cleanText(m.id,40) || uid(), tipo:m.tipo, cuenta, monto, descripcion:cleanText(m.descripcion), categoria:categoriaValida(m.tipo, cleanText(m.categoria,60)), groupId:cleanText(m.groupId,40) || null, fecha:safeDate(m.fecha), fechaLabel:cleanText(m.fechaLabel,20)}];
     }) : [];
     const tarjetas = Array.isArray(raw.tarjetas) ? raw.tarjetas.slice(0,MAX_RECORDS).flatMap(t=>{
       const nombre = safeKey(t && t.nombre);
@@ -606,7 +626,7 @@
     const movimientosTC = Array.isArray(raw.movimientosTC) ? raw.movimientosTC.slice(0,MAX_RECORDS).flatMap(m=>{
       const tarjeta = safeKey(m && m.tarjeta), monto = safePositiveAmount(m && m.monto);
       if(!tarjeta || !monto || !['Compra','Pago'].includes(m.tipo)) return [];
-      return [{id:cleanText(m.id,40) || uid(), tipo:m.tipo, tarjeta, monto, descripcion:cleanText(m.descripcion), cuentaRelacionada:safeKey(m.cuentaRelacionada) || null, groupId:cleanText(m.groupId,40) || null, fecha:safeDate(m.fecha), fechaLabel:cleanText(m.fechaLabel,20)}];
+      return [{id:cleanText(m.id,40) || uid(), tipo:m.tipo, tarjeta, monto, descripcion:cleanText(m.descripcion), categoria:m.tipo === 'Compra' ? categoriaValida('Egreso', cleanText(m.categoria,60)) : '', cuentaRelacionada:safeKey(m.cuentaRelacionada) || null, groupId:cleanText(m.groupId,40) || null, fecha:safeDate(m.fecha), fechaLabel:cleanText(m.fechaLabel,20)}];
     }) : [];
     const planesCuotas = Array.isArray(raw.planesCuotas) ? raw.planesCuotas.slice(0,MAX_RECORDS).flatMap(p=>{
       const tarjeta = safeKey(p && p.tarjeta), cuenta = safeKey(p && p.cuenta), montoCuota = safePositiveAmount(p && p.montoCuota);
@@ -790,7 +810,7 @@
   // ---------- Gráficas ----------
   let chartDonut = null, chartLine = null;
   let chartsStale = true;
-  let lineRangeDays = 365;
+  let lineRangeDays = 30; // por defecto: últimos 30 días
   let currentPageIndex = 1;
 
   function computeBalanceSeries(rangeDays){
@@ -949,10 +969,92 @@
     });
   }
 
+  // ---------- Gastos por categoría (cuentas y tarjetas) ----------
+  let chartCat = null, chartCatTC = null;
+  let catRango = '30', catRangoTC = '30'; // 'mes' | días ('0' = todo)
+  function desdeRangoCat(r){
+    if(r === 'mes'){ const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); }
+    const n = Number(r) || 0;
+    return n ? Date.now() - n*86400000 : 0;
+  }
+  // items: [{cat, monto}] → grupos ordenados de mayor a menor, con su emoji y color.
+  function agruparPorCategoria(items){
+    const tot = {};
+    items.forEach(x=>{ const k = x.cat || ''; tot[k] = (tot[k] || 0) + x.monto; });
+    return Object.keys(tot).map(k=>{
+      const c = CATEGORIAS_EGRESO.find(c=>c.v === k);
+      return { nombre: k || 'Sin categoría', e: c ? c.e : '❔', color: c ? c.c : '#cbd5e1', v: redondear2(tot[k]) };
+    }).filter(g=>g.v > 0).sort((a, b)=>b.v - a.v);
+  }
+  function dibujarCategorias(ids, grupos, oculto, anterior){
+    if(anterior) anterior.destroy();
+    const canvas = document.getElementById(ids.canvas);
+    const vacio = document.getElementById(ids.vacio);
+    const leyenda = document.getElementById(ids.leyenda);
+    const total = grupos.reduce((a, g)=>a + g.v, 0);
+    if(!grupos.length || total <= 0){
+      canvas.style.display = 'none'; vacio.style.display = 'block'; leyenda.innerHTML = '';
+      return null;
+    }
+    canvas.style.display = 'block'; vacio.style.display = 'none';
+    const pctDe = v => v > 0 && v/total < 0.005 ? '<1' : Math.round(v/total*100);
+    const chart = new Chart(canvas, {
+      type: 'doughnut',
+      data: { labels: grupos.map(g=>g.nombre), datasets: [{ data: grupos.map(g=>g.v), backgroundColor: grupos.map(g=>g.color), borderWidth: 2, borderColor: '#ffffff' }] },
+      options: {
+        responsive: true, maintainAspectRatio: false, cutout: '62%',
+        plugins: {
+          legend: { display: false },
+          tooltip: { callbacks: { label: ctx=> ctx.label + ': ' + (oculto ? '' : fmt(ctx.parsed) + ' ') + '(' + pctDe(ctx.parsed) + '%)' } }
+        }
+      }
+    });
+    leyenda.innerHTML = grupos.map(g=>
+      `<div class="legend-row"><span class="legend-dot" style="background:${g.color}"></span><span class="legend-name">${g.e} ${escapeHtml(g.nombre)}</span><span class="legend-val num">${oculto ? '••••' : fmt(g.v)} · ${pctDe(g.v)}%</span></div>`
+    ).join('') + `<div class="legend-row"><span class="legend-dot" style="background:var(--ink)"></span><span class="legend-name"><b>Total</b></span><span class="legend-val num"><b>${oculto ? '••••' : fmt(total)}</b></span></div>`;
+    return chart;
+  }
+  function renderCatChart(){
+    if(typeof Chart === 'undefined'){ sinMotorGraficas('catChart', 'catEmpty'); return; }
+    const desde = desdeRangoCat(catRango);
+    // Los pagos de tarjeta (y sus cuotas) no son un gasto nuevo: las compras ya se
+    // cuentan en la gráfica de tarjetas. Se reconocen por su grupo ligado a la tarjeta.
+    const ligadosTC = new Set(data.movimientosTC.map(m=>m.groupId).filter(Boolean));
+    const items = data.movimientos
+      .filter(m=>m.tipo === 'Egreso' && !(m.groupId && ligadosTC.has(m.groupId)) && new Date(m.fecha).getTime() >= desde)
+      .map(m=>({ cat: m.categoria, monto: m.monto }));
+    chartCat = dibujarCategorias({ canvas:'catChart', vacio:'catEmpty', leyenda:'catLegend' }, agruparPorCategoria(items), ocultaEnGrafica(), chartCat);
+  }
+  function renderCatChartTC(){
+    if(typeof Chart === 'undefined'){ sinMotorGraficas('catChartTC', 'catTCEmpty'); return; }
+    const desde = desdeRangoCat(catRangoTC);
+    const items = data.movimientosTC
+      .filter(m=>m.tipo === 'Compra' && m.tarjeta === tcGraficaSeleccionada && new Date(m.fecha).getTime() >= desde)
+      .map(m=>({ cat: m.categoria, monto: m.monto }));
+    chartCatTC = dibujarCategorias({ canvas:'catChartTC', vacio:'catTCEmpty', leyenda:'catTCLegend' }, agruparPorCategoria(items), ocultaEnGraficaTC(), chartCatTC);
+  }
+  document.querySelectorAll('.range-tab-cat').forEach(btn=>{
+    btn.onclick = ()=>{
+      document.querySelectorAll('.range-tab-cat').forEach(b=>b.classList.remove('active'));
+      btn.classList.add('active');
+      catRango = btn.dataset.rangecat;
+      renderCatChart();
+    };
+  });
+  document.querySelectorAll('.range-tab-cattc').forEach(btn=>{
+    btn.onclick = ()=>{
+      document.querySelectorAll('.range-tab-cattc').forEach(b=>b.classList.remove('active'));
+      btn.classList.add('active');
+      catRangoTC = btn.dataset.rangecat;
+      renderCatChartTC();
+    };
+  });
+
   function renderGraficas(){
     chartsStale = false;
     renderDonutChart();
     renderLineChart();
+    renderCatChart();
   }
 
   document.getElementById('btnEyeGraf').onclick = ()=>{
@@ -975,7 +1077,7 @@
   // ---------- Gráficas de tarjetas de crédito ----------
   let chartDonutTC = null, chartLineTC = null;
   let chartsTCStale = true;
-  let tcLineRangeDays = 365;
+  let tcLineRangeDays = 30; // por defecto: últimos 30 días
   let tcGraficaSeleccionada = null;
 
   // Cupo utilizado = cupoInicial - cupoDisponible; por construcción, utilizado + disponible = cupoInicial (el "cupo total").
@@ -1093,12 +1195,14 @@
     poblarSelectorGraficaTC();
     renderDonutChartTC();
     renderLineChartTC();
+    renderCatChartTC();
   }
 
   document.getElementById('graficaTCSelect').addEventListener('change', (e)=>{
     tcGraficaSeleccionada = e.target.value;
     renderDonutChartTC();
     renderLineChartTC();
+    renderCatChartTC();
   });
 
   document.querySelectorAll('.range-tab-tc').forEach(btn=>{
@@ -1367,7 +1471,7 @@
             <div class="mov-icon ${cls}">${m.tipo==='Pago'?'↑':'↓'}</div>
             <div class="mov-mid">
               <div class="mov-desc">${escapeHtml(m.descripcion) || m.tipo}</div>
-              <div class="mov-meta">${escapeHtml(m.tarjeta)} · ${escapeHtml(m.fechaLabel)}</div>
+              <div class="mov-meta">${escapeHtml(m.tarjeta)} · ${escapeHtml(m.fechaLabel)}${m.categoria?' · '+escapeHtml(m.categoria):''}</div>
             </div>
             <div class="mov-amt ${cls} num">${montoOculto('tc', m)?'••••':(sign+' '+numFmt(m.monto))}</div>
           </div></div>`;
@@ -2642,7 +2746,7 @@ function salida_(obj) {
         const m = {
           id: movId, tipo, cuenta: cuenta.nombre, monto,
           // Categoría del formulario rápido: solo se acepta si existe para ese tipo.
-          descripcion: cleanText(String(r.desc || '')), categoria: (tipo === 'Ingreso' ? CATEGORIAS_INGRESO : CATEGORIAS_EGRESO).some(c=>c.v === r.cat) ? r.cat : '', groupId: null,
+          descripcion: cleanText(String(r.desc || '')), categoria: categoriaValida(tipo, cleanText(String(r.cat || ''), 60)), groupId: null,
           fecha, fechaLabel: new Date(fecha).toLocaleDateString('es-CO', {day:'2-digit', month:'short'})
         };
         data.movimientos.push(m);
@@ -3493,14 +3597,14 @@ showToast(r.mensaje);
   };
 
   // ---------- Movimientos de tarjetas de crédito ----------
-  function registrarMovimientoTC(tipo, tarjeta, monto, descripcion, cuentaRelacionada, groupId){
+  function registrarMovimientoTC(tipo, tarjeta, monto, descripcion, cuentaRelacionada, groupId, categoria){
     const now = new Date();
-    const m = { id: uid(), tipo, tarjeta, monto, descripcion: descripcion||'', cuentaRelacionada: cuentaRelacionada||null, groupId: groupId||null, fecha: now.toISOString(), fechaLabel: todayLabel() };
+    const m = { id: uid(), tipo, tarjeta, monto, descripcion: descripcion||'', categoria: tipo === 'Compra' ? categoriaValida('Egreso', categoria) : '', cuentaRelacionada: cuentaRelacionada||null, groupId: groupId||null, fecha: now.toISOString(), fechaLabel: todayLabel() };
     data.movimientosTC.push(m);
     save();
     encolarMovimientoSheet({ id: m.id, tipo: m.tipo, cuenta: 'TC: '+tarjeta, monto: m.monto,
       descripcion: m.descripcion + (cuentaRelacionada ? ' · Cuenta origen: '+cuentaRelacionada : ''),
-      fecha: m.fecha });
+      categoria: m.categoria, fecha: m.fecha });
     render();
     programarSync();
     return m;
@@ -3526,6 +3630,9 @@ showToast(r.mensaje);
     document.getElementById('tcTipoPago').classList.remove('sel','in');
     document.getElementById('inMovTCMonto').value = '';
     document.getElementById('inMovTCDesc').value = '';
+    poblarCategorias('inMovTCCategoria', 'Egreso');
+    document.getElementById('inMovTCCategoria').value = '';
+    document.getElementById('fieldCategoriaTC').style.display = 'block';
     document.getElementById('fieldPagoCuenta').style.display = 'none';
     document.getElementById('compraProgramarBlock').style.display = data.cuentas.length ? 'block' : 'none';
     setSwitch('swProgramarCompra', false);
@@ -3545,6 +3652,7 @@ showToast(r.mensaje);
     document.getElementById('tcTipoCompra').classList.add('sel','out');
     document.getElementById('tcTipoPago').classList.remove('sel','in');
     document.getElementById('fieldPagoCuenta').style.display = 'none';
+    document.getElementById('fieldCategoriaTC').style.display = 'block';
     document.getElementById('compraProgramarBlock').style.display = data.cuentas.length ? 'block' : 'none';
   };
   document.getElementById('tcTipoPago').onclick = ()=>{
@@ -3552,6 +3660,7 @@ showToast(r.mensaje);
     document.getElementById('tcTipoPago').classList.add('sel','in');
     document.getElementById('tcTipoCompra').classList.remove('sel','out');
     document.getElementById('compraProgramarBlock').style.display = 'none';
+    document.getElementById('fieldCategoriaTC').style.display = 'none'; // los pagos no tienen categoría
     document.getElementById('fieldPagoCuenta').style.display = data.cuentas.length ? 'block' : 'none';
     if(!data.cuentas.length) showToast('Necesitas al menos una cuenta creada para registrar un pago');
   };
@@ -3622,7 +3731,7 @@ showToast(r.mensaje);
       };
     }
 
-    const compra = registrarMovimientoTC('Compra', tarjeta, monto, descripcion, null);
+    const compra = registrarMovimientoTC('Compra', tarjeta, monto, descripcion, null, null, document.getElementById('inMovTCCategoria').value);
     // Se liga el plan a su compra: si la compra se elimina, también se cancelan sus cuotas.
     if(plan) plan.compraId = compra.id;
 
@@ -4467,7 +4576,7 @@ showToast(r.mensaje);
     return { gridMov: mov.properties.sheetId, gridSaldos: sal.properties.sheetId };
   }
 
-  const ESTILO_HOJA_VERSION = 11;
+  const ESTILO_HOJA_VERSION = 12; // 12: categorías nuevas (cambia el tamaño de la tabla del Resumen)
   let ultimoErrorFormato = '';
   // La columna G (oculta) guarda el id de cada movimiento: permite borrarlo también de la hoja.
   const ENCABEZADO_MOV = ['Fecha','Tipo','Monto','Cuenta','Descripción','Categoría','ID'];

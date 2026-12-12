@@ -7,8 +7,9 @@
   const URL_RE = /^https:\/\/script\.google\.com\/(?:a\/macros\/[A-Za-z0-9.-]{1,100}\/|macros\/)s\/[A-Za-z0-9_-]{20,200}\/exec$/;
   const CLAVE_RE = /^[a-f0-9]{48}$/;
   const CATEGORIAS = {
-    Ingreso: [['Sueldo','💼'],['Freelance / Trabajo independiente','💻'],['Negocio propio','🏪'],['Arriendos recibidos','🏠'],['Inversiones / Rendimientos','📈'],['Regalo o ayuda familiar','🎁'],['Devolución / Reembolso','↩️'],['Venta de artículos','🛒'],['Otro ingreso','➕']],
-    Egreso: [['Vivienda','🏠'],['Servicios públicos','💡'],['Alimentación / Mercado','🍽️'],['Transporte','🚗'],['Educación','🎓'],['Salud','🏥'],['Entretenimiento','🎬'],['Ropa y calzado','👕'],['Cuidado personal','💇'],['Suscripciones','📱'],['Tecnología','💻'],['Mascotas','🐾'],['Viajes','✈️'],['Regalos y donaciones','🎁'],['Impuestos','🧾'],['Otro gasto','➕']]
+    // Las mismas de Reckly (app.js, CATEGORIAS_INGRESO / CATEGORIAS_EGRESO).
+    Ingreso: [['Salario','💼'],['Prima y bonos','🎉'],['Freelance','💻'],['Negocio','🏪'],['Rendimientos','📈'],['Arriendos','🏠'],['Ventas','🛍️'],['Reembolsos','↩️'],['Regalos','🎁'],['Otros','📦']],
+    Egreso: [['Mercado','🛒'],['Comida fuera','🍔'],['Salidas','🍻'],['Entretenimiento','🎬'],['Transporte','🚌'],['Carro y moto','⛽'],['Vivienda','🏠'],['Servicios','💡'],['Suscripciones','📺'],['Salud','🏥'],['Cuidado personal','💇'],['Ropa','👕'],['Educación','🎓'],['Viajes','✈️'],['Regalos','🎁'],['Mascotas','🐾'],['Deudas','💳'],['Otros','📦']]
   };
   const $ = id => document.getElementById(id);
   let config = null, tipo = 'Egreso', cuenta = '';
