@@ -8,9 +8,11 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<!-- Barra de estado opaca: el contenido empieza debajo de la hora. Con "black-translucent" el
+     contenido pasaba por debajo del reloj y iOS lo difuminaba (efecto de borde del sistema). -->
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Reckly">
-<meta name="theme-color" content="#152238">
+<meta name="theme-color" content="#f0f3f7">
 <meta name="format-detection" content="telephone=no">
 <!--
   Política de seguridad de contenido (CSP). Principio: solo lo estrictamente necesario.
@@ -22,7 +24,7 @@
     residual documentado en SECURITY.md (atributos style en el HTML).
   frame-ancestors no funciona en <meta>; está en _headers para cuando haya hosting con headers.
 -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.5.1/chart.umd.min.js; connect-src https://sheets.googleapis.com https://www.googleapis.com https://oauth2.googleapis.com https://accounts.google.com/gsi/ https://script.google.com https://script.googleusercontent.com; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self'; font-src 'none'; frame-src https://accounts.google.com/gsi/; object-src 'none'; media-src 'none'; worker-src 'none'; manifest-src 'self'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.5.1/chart.umd.min.js; connect-src 'self' https://sheets.googleapis.com https://www.googleapis.com https://oauth2.googleapis.com https://accounts.google.com/gsi/ https://script.google.com https://script.googleusercontent.com; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self'; font-src 'none'; frame-src https://accounts.google.com/gsi/; object-src 'none'; media-src 'none'; worker-src 'none'; manifest-src 'self'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta http-equiv="Permissions-Policy" content="camera=(), microphone=(), geolocation=(), payment=(), usb=()">
 
@@ -50,12 +52,9 @@
   /* iPhone (barra de estado transparente): franja fija detrás de la hora y la batería,
      del color del fondo, para que el contenido no pase "cortado" por debajo del reloj. */
   .barra-estado{position:fixed; top:0; left:0; right:0; height:env(safe-area-inset-top, 0px); background:var(--paper); z-index:45; pointer-events:none;}
-  /* Encabezado fijo con fondo sólido (sin desenfoques): logo y botones siempre nítidos.
-     Al desplazarse aparece solo una línea fina debajo. */
-  header.top{display:flex; align-items:center; justify-content:space-between; gap:8px;
-    position:sticky; top:env(safe-area-inset-top, 0px); z-index:44; background:var(--paper);
-    margin:-12px -14px 12px; padding:12px 14px 10px; transition:box-shadow .2s ease;}
-  header.top.con-linea{box-shadow:0 1px 0 var(--line);}
+  /* Encabezado en su posición normal (no fijo): así nunca queda en la zona superior donde
+     iOS aplica su efecto de difuminado. */
+  header.top{display:flex; align-items:center; justify-content:space-between; gap:8px; margin:4px 0 12px;}
   header.top .brand{display:flex; align-items:center; gap:8px;}
   header.top .brand-badge{width:32px; height:32px; border-radius:10px; background:var(--ink); display:flex; align-items:center; justify-content:center; font-size:15px; line-height:1; color:var(--mint); font-weight:800; flex-shrink:0;}
   header.top h1{font-size:16px; font-weight:800; letter-spacing:-.01em; color:var(--ink); margin:0;}
@@ -242,6 +241,7 @@
 
   .atajo-link{align-items:center;}
   .atajo-link small{display:block; font-size:11px; font-weight:500; color:var(--ink-soft); margin-top:2px;}
+  .atajo-pill.nueva{background:var(--ink); color:#fff;}
   .atajo-pill{font-size:11px; font-weight:700; padding:4px 9px; border-radius:999px; background:var(--mint-soft); color:var(--mint-deep); flex-shrink:0;}
   .atajo-estado{font-size:12.5px; font-weight:600; padding:10px 12px; border-radius:11px; background:var(--card); border:1px solid var(--line); color:var(--ink-soft); margin-bottom:10px; line-height:1.45;}
   .atajo-estado.on{background:var(--mint-soft); border-color:var(--mint-deep); color:#0d6650;}
@@ -442,12 +442,16 @@
       <span>⚡ Botones rápidos y widgets<small>Centro de Control, widgets y Ajustes rápidos · iPhone y Android</small></span>
       <span class="atajo-pill" id="atajoSettingsEstado">Configurar</span>
     </button>
+    <button class="guide-link atajo-link" id="btnActualizarApp">
+      <span>⬇️ Actualizar Reckly<small id="appBuildInfo">Busca la última versión y recarga · tus datos no se borran</small></span>
+      <span class="atajo-pill" id="actualizacionPill">Al día</span>
+    </button>
     <button class="guide-link" id="btnExportBackup">💾 Descargar copia de seguridad <span>›</span></button>
     <button class="guide-link" id="btnImportBackup">📥 Restaurar desde copia de seguridad <span>›</span></button>
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-07</div>
+    <div id="appBuild" data-build="2026-12-11-09" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-09</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>
@@ -615,7 +619,7 @@
     </div>
     <div class="field" id="fieldSaldoInicial">
       <label>Saldo inicial</label>
-      <input type="text" id="inCuentaSaldo" class="num-input" placeholder="" inputmode="numeric">
+      <input type="text" id="inCuentaSaldo" class="num-input" placeholder="0" inputmode="decimal" autocomplete="off">
     </div>
     <div class="field">
       <label>Ícono (opcional)</label>
@@ -672,7 +676,7 @@
     </div>
     <div class="field">
       <label>Monto</label>
-      <input type="text" id="inAutoMonto" class="num-input" placeholder="" inputmode="numeric">
+      <input type="text" id="inAutoMonto" class="num-input" placeholder="0" inputmode="decimal" autocomplete="off">
     </div>
     <div class="field">
       <label>Descripción (opcional)</label>
@@ -721,7 +725,7 @@
     </div>
     <div class="field" id="fieldCupoInicial">
       <label>Cupo disponible inicial</label>
-      <input type="text" id="inTarjetaCupo" class="num-input" placeholder="" inputmode="numeric">
+      <input type="text" id="inTarjetaCupo" class="num-input" placeholder="0" inputmode="decimal" autocomplete="off">
       <div style="font-size:11px; color:var(--ink-soft); margin-top:6px;">Cuánto cupo tenías disponible al momento de agregar la tarjeta. Después se ajusta solo con tus compras y pagos.</div>
     </div>
     <div class="field">
@@ -767,7 +771,7 @@
     </div>
     <div class="field">
       <label>Monto</label>
-      <input type="text" id="inMovMonto" class="num-input" placeholder="" inputmode="numeric">
+      <input type="text" id="inMovMonto" class="num-input" placeholder="0" inputmode="decimal" autocomplete="off">
     </div>
     <div class="field">
       <label>Descripción (opcional)</label>
@@ -797,7 +801,7 @@
     </div>
     <div class="field">
       <label>Monto</label>
-      <input type="text" id="inMovTCMonto" class="num-input" placeholder="" inputmode="numeric">
+      <input type="text" id="inMovTCMonto" class="num-input" placeholder="0" inputmode="decimal" autocomplete="off">
     </div>
     <div class="field">
       <label>Descripción (opcional)</label>
@@ -942,6 +946,8 @@
   </div>
 </div>
 
-<script src="app.js"></script>
+<!-- "?v=" con la versión: cuando hay una versión nueva, el navegador descarga el app.js nuevo
+     en lugar de usar el guardado en caché. Debe coincidir con data-build de #appBuild. -->
+<script src="app.js?v=2026-12-11-09"></script>
 </body>
 </html>

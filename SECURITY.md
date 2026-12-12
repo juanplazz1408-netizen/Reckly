@@ -328,7 +328,19 @@ La capa 4 se marca siempre como **datos no confiables** (por ejemplo, encerrada 
 4. Si cambió `vendor/`, actualizar el `integrity` y verificar el hash contra el publicado.
 5. Si cambió el código de la bandeja, subir `BANDEJA_VERSION`.
 6. Revisar el `diff` en busca de secretos o datos personales (sección 8).
-7. Subir el número de build visible en Ajustes.
+7. Subir el número de build **en los tres lugares de `index.html`**, siempre con el mismo valor (formato `AAAA-MM-DD-NN`, debe ser mayor que el anterior):
+   - `data-build="…"` de `#appBuild`;
+   - el texto "Reckly · build …";
+   - `app.js?v=…`.
+
+   La app compara `data-build` con el `index.html` publicado, pedido sin caché, y se actualiza sola. `?v=` obliga al teléfono a descargar el `app.js` nuevo en lugar de usar la copia guardada.
+
+**Actualizaciones automáticas (cómo funcionan):**
+- Al abrir la app, y al volver a ella (como mucho cada 15 min), Reckly descarga `index.html` con `cache: 'no-store'` y lee su `data-build`.
+- Si es más nueva, recarga con `?v=<build>` cuando es seguro: sin ventanas abiertas y sin sincronización en curso. Si no es seguro, marca "Nueva versión" en Ajustes.
+- Recargar no toca `localStorage`, así que los datos se conservan. Si el bloqueo está activo, la app vuelve a pedir el PIN.
+- Hay una protección contra bucles: si GitHub sigue sirviendo la versión vieja, no se reintenta durante 10 minutos.
+- Por esto `connect-src` incluye `'self'`: es la única petición a la propia página.
 
 ## 11. Reporte de vulnerabilidades
 

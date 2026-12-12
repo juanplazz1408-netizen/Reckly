@@ -65,7 +65,12 @@
   let autoTipoSel = 'Ingreso';
   let tcTipoSel = 'Compra';
 
-  const fmt = n => '$ ' + Math.round(n).toLocaleString('es-CO');
+  // Montos con hasta 2 decimales: se muestran solo si existen ($ 3.763 o $ 3.763,50).
+  const redondear2 = n => Math.round((Number(n) || 0) * 100) / 100;
+  const numFmt = n => { const v = redondear2(n); return v.toLocaleString('es-CO', { minimumFractionDigits: Number.isInteger(v) ? 0 : 2, maximumFractionDigits: 2 }); };
+  const fmt = n => '$ ' + numFmt(n);
+  // ¿Alcanza el saldo para este monto? Se compara en centavos para evitar errores de redondeo.
+  const alcanza = (saldo, monto) => Math.round(saldo * 100) >= Math.round(monto * 100);
   const todayLabel = () => new Date().toLocaleDateString('es-CO', {day:'2-digit', month:'short'});
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,7);
   const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
@@ -606,17 +611,29 @@
   function saveSettingsLS(){ localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); }
 
   // ---------- Formato de moneda en inputs ----------
+  // Formato colombiano: punto para miles y coma para decimales (máximo 2).
+  // Se acepta escribir el decimal con coma o con punto: un punto recién escrito al final
+  // se toma como decimal (los puntos de miles los pone la app sola).
+  function formatearMonto(valor){
+    let s = String(valor || '').replace(/[^\d.,]/g, '');
+    if(/\.$/.test(s) && !s.includes(',')) s = s.slice(0, -1) + ',';
+    const i = s.indexOf(',');
+    let entero = (i >= 0 ? s.slice(0, i) : s).replace(/\D/g, '').replace(/^0+(?=\d)/, '').slice(0, 13);
+    const dec = i >= 0 ? s.slice(i + 1).replace(/\D/g, '').slice(0, 2) : null;
+    if(!entero && dec !== null) entero = '0';
+    const ent = entero ? Number(entero).toLocaleString('es-CO') : '';
+    return dec === null ? ent : ent + ',' + dec;
+  }
   function attachCurrencyInput(el){
-    el.addEventListener('input', ()=>{
-      let digits = el.value.replace(/\D/g,'');
-      digits = digits.replace(/^0+(?=\d)/,'');
-      el.value = digits ? Number(digits).toLocaleString('es-CO') : '';
-    });
+    el.addEventListener('input', ()=>{ el.value = formatearMonto(el.value); });
   }
   function currencyValue(el){
-    const digits = el.value.replace(/\D/g,'');
-    const amount = digits ? Number(digits) : 0;
-    return Number.isSafeInteger(amount) && amount <= MAX_AMOUNT ? amount : 0;
+    const s = formatearMonto(el.value);
+    const i = s.indexOf(',');
+    const entero = (i >= 0 ? s.slice(0, i) : s).replace(/\D/g, '');
+    const dec = i >= 0 ? s.slice(i + 1) : '';
+    const amount = Number((entero || '0') + '.' + (dec || '0'));
+    return Number.isFinite(amount) && amount > 0 && amount <= MAX_AMOUNT ? redondear2(amount) : 0;
   }
   attachCurrencyInput(document.getElementById('inCuentaSaldo'));
   attachCurrencyInput(document.getElementById('inMovMonto'));
@@ -1013,7 +1030,7 @@
         let proxima = new Date(rule.proxima || rule.inicio).getTime();
         let guard = 0;
         while(proxima <= now && guard < 300){
-          if(rule.tipo === 'Egreso' && (saldoProyectado - rule.monto) < 0){
+          if(rule.tipo === 'Egreso' && !alcanza(saldoProyectado, rule.monto)){
             huboOmitidos = true;
             break; // sin saldo suficiente: queda pendiente, se reintenta en el próximo refresco
           }
@@ -1063,7 +1080,7 @@
       let proxima = new Date(plan.proxima).getTime();
       let guard = 0;
       while(proxima <= now && plan.cuotasPagadas < plan.cuotasTotal && guard < 300){
-        if((saldoProyectado[plan.cuenta] - plan.montoCuota) < 0){
+        if(!alcanza(saldoProyectado[plan.cuenta], plan.montoCuota)){
           huboOmitidos = true;
           break; // sin saldo suficiente en la cuenta: la cuota queda pendiente, se reintenta después
         }
@@ -1175,7 +1192,7 @@
               <div class="mov-desc">${escapeHtml(m.descripcion) || m.tipo}</div>
               <div class="mov-meta">${escapeHtml(m.tarjeta)} · ${escapeHtml(m.fechaLabel)}</div>
             </div>
-            <div class="mov-amt ${cls} num">${settings.ocultar?'••••':(sign+' '+Math.round(m.monto).toLocaleString('es-CO'))}</div>
+            <div class="mov-amt ${cls} num">${settings.ocultar?'••••':(sign+' '+numFmt(m.monto))}</div>
           </div></div>`;
         }).join('');
       }
@@ -1242,7 +1259,7 @@
             <div class="mov-desc">${escapeHtml(m.descripcion) || m.tipo}</div>
             <div class="mov-meta">${escapeHtml(m.cuenta)} · ${escapeHtml(m.fechaLabel)}${m.categoria?' · '+escapeHtml(m.categoria):''}</div>
           </div>
-          <div class="mov-amt ${cls} num">${settings.ocultar?'••••':(sign+' '+Math.round(m.monto).toLocaleString('es-CO'))}</div>
+          <div class="mov-amt ${cls} num">${settings.ocultar?'••••':(sign+' '+numFmt(m.monto))}</div>
         </div></div>`;
       }).join('');
     }
@@ -1580,13 +1597,31 @@
   };
 
   // ---------- Refrescar / TC toggle en el header ----------
-  // Encabezado fijo: una línea fina aparece debajo solo cuando hay contenido desplazado.
+  // ---------- Cerrar ventanas tocando fuera ----------
+  // Tocar el fondo oscuro (fuera de la ventana) cierra la ventana, como en la mayoría de
+  // apps. Solo cuenta si el toque EMPIEZA y TERMINA en el fondo: así, seleccionar texto
+  // dentro de la ventana y soltar fuera no la cierra por accidente.
   (function(){
-    const header = document.querySelector('header.top');
-    if(!header) return;
-    const actualizar = ()=> header.classList.toggle('con-linea', window.scrollY > 4);
-    window.addEventListener('scroll', actualizar, { passive: true });
-    actualizar();
+    let inicioEnFondo = null;
+    const cerrar = ov=>{
+      if(ov.id === 'overlaySecreto'){ document.getElementById('secretoCancelar').click(); return; }
+      ov.classList.remove('show');
+    };
+    document.querySelectorAll('.sheet-overlay, .error-overlay').forEach(ov=>{
+      ov.addEventListener('pointerdown', ev=>{ inicioEnFondo = ev.target === ov ? ov : null; });
+      ov.addEventListener('click', ev=>{
+        if(ev.target === ov && inicioEnFondo === ov) cerrar(ov);
+        inicioEnFondo = null;
+      });
+    });
+    // Tecla Escape (computador): cierra la ventana de más arriba.
+    document.addEventListener('keydown', ev=>{
+      if(ev.key !== 'Escape') return;
+      const abiertas = [...document.querySelectorAll('.sheet-overlay.show, .error-overlay.show')];
+      if(!abiertas.length) return;
+      abiertas.sort((a, b)=> (parseInt(getComputedStyle(b).zIndex, 10) || 0) - (parseInt(getComputedStyle(a).zIndex, 10) || 0));
+      cerrar(abiertas[0]);
+    });
   })();
 
   document.getElementById('btnRefresh').onclick = ()=>{
@@ -2565,7 +2600,7 @@ showToast(r.mensaje);
     const descripcion = document.getElementById('inMovDesc').value.trim();
     if(!cuenta){ showToast('Selecciona una cuenta'); return; }
     if(!monto || monto<=0){ showToast('Escribe un monto válido'); return; }
-    if(tipoSel === 'Egreso' && (saldoCuenta(cuenta) - monto) < 0){
+    if(tipoSel === 'Egreso' && !alcanza(saldoCuenta(cuenta), monto)){
       showToast('No hay saldo suficiente en '+cuenta+' (disponible: '+fmt(saldoCuenta(cuenta))+')');
       return;
     }
@@ -2663,7 +2698,7 @@ showToast(r.mensaje);
     if(tcTipoSel === 'Pago'){
       const cuentaPago = document.getElementById('inMovTCCuentaPago').value;
       if(!cuentaPago){ showToast('Selecciona desde qué cuenta se paga'); return; }
-      if((saldoCuenta(cuentaPago) - monto) < 0){
+      if(!alcanza(saldoCuenta(cuentaPago), monto)){
         showToast('No hay saldo suficiente en '+cuentaPago+' (disponible: '+fmt(saldoCuenta(cuentaPago))+')');
         return;
       }
@@ -2676,7 +2711,7 @@ showToast(r.mensaje);
     }
 
     // Compra
-    if((cupoDisponible(tarjeta) - monto) < 0){
+    if(!alcanza(cupoDisponible(tarjeta), monto)){
       showToast('No hay cupo suficiente en '+tarjeta+' (disponible: '+fmt(cupoDisponible(tarjeta))+')');
       return;
     }
@@ -3083,7 +3118,7 @@ showToast(r.mensaje);
     lilaClaro: xlRgb('#F3F0FD'), lilaTexto: xlRgb('#5B45A8'), grisTab: xlRgb('#C9D1DC')
   };
   const XL_FUENTE = 'Roboto';
-  const XL_MONEDA = '"$ "#,##0;"-$ "#,##0';
+  const XL_MONEDA = '"$ "#,##0.00;"-$ "#,##0.00';
   const XL_FECHA_HORA = 'dd mmm yyyy  hh:mm';
 
   async function sheetsBatchUpdate(token, sheetId, requests){
@@ -3186,7 +3221,7 @@ showToast(r.mensaje);
       let ing = 0, egr = 0;
       movs.forEach(x=>{ if(x.t >= ini && x.t < fin){ if(x.tipo === 'Ingreso') ing += x.monto; else if(x.tipo === 'Egreso') egr += x.monto; } });
       const nombre = new Date(y, m - k, 1).toLocaleDateString('es-CO', { month: 'long', year: 'numeric' });
-      meses.push({ nombre: nombre.charAt(0).toUpperCase() + nombre.slice(1), ing: Math.round(ing), egr: Math.round(egr), bal: Math.round(ing - egr) });
+      meses.push({ nombre: nombre.charAt(0).toUpperCase() + nombre.slice(1), ing: redondear2(ing), egr: redondear2(egr), bal: redondear2(ing - egr) });
     }
     const iniMes = new Date(y, m, 1).getTime();
     const porCat = {};
@@ -3198,13 +3233,13 @@ showToast(r.mensaje);
     });
     const totalCat = Object.keys(porCat).reduce((a, c)=>a + porCat[c], 0);
     // De mayor a menor gasto; las categorías sin gastos quedan al final.
-    const cats = RES_CATEGORIAS.map((c, i)=>({ c, v: Math.round(porCat[c]), i }))
+    const cats = RES_CATEGORIAS.map((c, i)=>({ c, v: redondear2(porCat[c]), i }))
       .sort((a, b)=> (b.v - a.v) || (a.i - b.i))
       .map(o=>({ nombre: o.c, monto: o.v, pct: totalCat > 0 ? o.v / totalCat : 0 }));
     const actual = meses[11];
     const pad = n=>String(n).padStart(2, '0');
     return {
-      saldo: Math.round(data.cuentas.filter(c=>c.incluirTotal).reduce((a, c)=>a + saldoCuenta(c.nombre), 0)),
+      saldo: redondear2(data.cuentas.filter(c=>c.incluirTotal).reduce((a, c)=>a + saldoCuenta(c.nombre), 0)),
       notaSaldo: `Actualizado ${pad(ahora.getDate())}/${pad(ahora.getMonth() + 1)}/${ahora.getFullYear()} ${pad(ahora.getHours())}:${pad(ahora.getMinutes())}`,
       notaMes: 'Desde el 1 de ' + ahora.toLocaleDateString('es-CO', { month: 'long' }),
       ingMes: actual.ing, egrMes: actual.egr, balMes: actual.bal,
@@ -3493,7 +3528,7 @@ showToast(r.mensaje);
     return { gridMov: mov.properties.sheetId, gridSaldos: sal.properties.sheetId };
   }
 
-  const ESTILO_HOJA_VERSION = 10;
+  const ESTILO_HOJA_VERSION = 11;
   let ultimoErrorFormato = '';
   // La columna G (oculta) guarda el id de cada movimiento: permite borrarlo también de la hoja.
   const ENCABEZADO_MOV = ['Fecha','Tipo','Monto','Cuenta','Descripción','Categoría','ID'];
@@ -3623,10 +3658,10 @@ showToast(r.mensaje);
     const row = new Array(maxIndex+1).fill('');
     row[0] = fechaHoraSheets(new Date());
     const total = data.cuentas.filter(c=>c.incluirTotal).reduce((a,c)=>a+saldoCuenta(c.nombre),0);
-    row[1] = Math.round(total);
+    row[1] = redondear2(total);
     Object.keys(settings.columnMap).forEach(nombre=>{
       const cuenta = data.cuentas.find(c=>c.nombre===nombre);
-      row[settings.columnMap[nombre]] = cuenta ? Math.round(saldoCuenta(nombre)) : '';
+      row[settings.columnMap[nombre]] = cuenta ? redondear2(saldoCuenta(nombre)) : '';
     });
     const lastLetter = colLetter(maxIndex);
     await sheetsFetch(token, `${SHEETS_API}/${sheetId}/values/Saldos!A:${lastLetter}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, {
@@ -3773,7 +3808,7 @@ showToast(r.mensaje);
       return;
     }
     const cuenta = cuentaObj.nombre;
-    if(tipo === 'Egreso' && (saldoCuenta(cuenta) - monto) < 0){
+    if(tipo === 'Egreso' && !alcanza(saldoCuenta(cuenta), monto)){
       logSecurityEvent('quickadd_rejected', 'Saldo insuficiente');
       showToast('No hay saldo suficiente en '+cuenta+' (disponible: '+fmt(saldoCuenta(cuenta))+')');
       return;
@@ -3853,6 +3888,80 @@ showToast(r.mensaje);
     updatePagerVisibility();
   };
 
+  // ---------- Actualizaciones automáticas desde GitHub ----------
+  // Los datos viven en el teléfono (localStorage) y recargar la página NO los toca.
+  // La versión publicada se lee del propio index.html de GitHub (data-build), pidiéndolo
+  // sin caché. Si es más nueva, se recarga con "?v=versión": así el iPhone y GitHub no
+  // sirven la copia vieja guardada en caché, y index.html carga app.js?v=versión nuevo.
+  const BUILD_ACTUAL = (()=>{ const el = document.getElementById('appBuild'); return el ? String(el.dataset.build || '') : ''; })();
+  const BUILD_RE = /data-build="(\d{4}-\d{2}-\d{2}-\d{2})"/;
+  const RECARGA_KEY = 'reckly-recarga';
+  let ultimaComprobacion = 0;
+  let versionPendiente = '';
+
+  async function buildPublicada(){
+    const res = await fetch('./index.html?comprobar=' + Date.now(), { cache: 'no-store', credentials: 'same-origin' });
+    if(!res.ok) throw new Error('HTTP ' + res.status);
+    const m = (await res.text()).match(BUILD_RE);
+    return m ? m[1] : '';
+  }
+  function recargarConVersion(build){
+    try{ sessionStorage.setItem(RECARGA_KEY, JSON.stringify({ build: build || BUILD_ACTUAL, t: Date.now() })); }catch(e){}
+    location.replace(location.pathname + '?v=' + encodeURIComponent(build || BUILD_ACTUAL) + '&t=' + Date.now());
+  }
+  function hayVentanaAbierta(){ return !!document.querySelector('.sheet-overlay.show, .error-overlay.show'); }
+  function marcarVersionPendiente(build){
+    versionPendiente = build;
+    const pill = document.getElementById('actualizacionPill');
+    if(pill){ pill.textContent = 'Nueva versión'; pill.classList.add('nueva'); }
+  }
+
+  // Revisa si hay versión nueva y, si es un momento seguro, la aplica sola.
+  async function comprobarActualizacion(opciones){
+    const o = opciones || {};
+    if(!o.forzar && Date.now() - ultimaComprobacion < 15 * 60000) return false;
+    ultimaComprobacion = Date.now();
+    let nueva = '';
+    try{ nueva = await buildPublicada(); }catch(e){ return false; }
+    if(!nueva || !BUILD_ACTUAL || nueva <= BUILD_ACTUAL) return false;
+    // Si ya se recargó hacia esta versión hace poco y sigue llegando la vieja, GitHub aún
+    // está publicando: no se insiste (evita recargas en bucle).
+    let previa = null;
+    try{ previa = readJson(sessionStorage.getItem(RECARGA_KEY)); }catch(e){}
+    if(previa && previa.build === nueva && Date.now() - previa.t < 10 * 60000){ marcarVersionPendiente(nueva); return false; }
+    // Nunca interrumpe: ni con una ventana abierta (formulario a medio llenar) ni sincronizando.
+    if(hayVentanaAbierta() || syncEnCurso){ marcarVersionPendiente(nueva); return false; }
+    logSecurityEvent('actualizacion', 'Actualizando de ' + BUILD_ACTUAL + ' a ' + nueva);
+    showToast('⬇️ Actualizando Reckly a la versión nueva…');
+    setTimeout(()=>recargarConVersion(nueva), 700);
+    return true;
+  }
+
+  // Botón de Ajustes: busca la última versión y recarga (los datos no se borran).
+  document.getElementById('btnActualizarApp').onclick = async ()=>{
+    const btn = document.getElementById('btnActualizarApp');
+    btn.disabled = true;
+    showToast('Buscando actualizaciones…');
+    let nueva = '';
+    try{ nueva = await buildPublicada(); }catch(e){}
+    if(nueva && nueva > BUILD_ACTUAL) showToast('⬇️ Instalando la versión ' + nueva + '…');
+    else showToast('✅ Ya tienes la última versión. Recargando…');
+    setTimeout(()=>recargarConVersion(nueva && nueva > BUILD_ACTUAL ? nueva : BUILD_ACTUAL), 800);
+  };
+
+  // Al volver a Reckly (desde otra app o desde la pantalla de inicio) también se revisa.
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState === 'visible') comprobarActualizacion();
+  });
+
+  // Tras una recarga por actualización, se limpia "?v=…&t=…" de la dirección.
+  (function(){
+    const p = new URLSearchParams(location.search);
+    if((p.has('v') || p.has('t')) && !p.has('quickadd') && !p.has('nuevo')) history.replaceState({}, '', location.pathname);
+    const info = document.getElementById('appBuildInfo');
+    if(info && BUILD_ACTUAL) info.textContent = 'Versión ' + BUILD_ACTUAL + ' · busca la última y recarga · tus datos no se borran';
+  })();
+
   // ---------- Init ----------
   loadAll();
   accrueInterest();
@@ -3884,6 +3993,8 @@ showToast(r.mensaje);
   // Se deja pintar la pantalla antes de mostrar la confirmación del Atajo.
   setTimeout(()=>cuandoDesbloqueada('quickadd', processQuickAdd), 60);
   setTimeout(()=>cuandoDesbloqueada('nuevo', processNuevoMovimiento), 80);
+  // Busca una versión nueva publicada en GitHub poco después de abrir la app.
+  setTimeout(()=>comprobarActualizacion({ forzar: true }), 2500);
   // Trae los movimientos que el atajo del iPhone dejó en la bandeja.
   importarBandeja({forzar:true, silencioso:true});
 })();
