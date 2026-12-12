@@ -572,13 +572,26 @@
       return [{id:cleanText(item.id,40) || uid(), tipo, monto, descripcion:cleanText(item.descripcion), categoria:cleanText(item.categoria,60), frecuencia, inicio:safeDate(item.inicio), proxima:safeDate(item.proxima || item.inicio), activo:!!item.activo}];
     });
   }
+  const DIA_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const MAX_REND_HIST = 4000; // ~11 años de abonos diarios por cuenta
+  function sanitizeRendHist(items){
+    if(!Array.isArray(items)) return [];
+    return items.slice(-MAX_REND_HIST).flatMap(x=>{
+      if(!Array.isArray(x) || !DIA_RE.test(String(x[0]))) return [];
+      const v = Number(x[1]);
+      return Number.isFinite(v) && v > 0 && v <= MAX_AMOUNT ? [[String(x[0]), v]] : [];
+    });
+  }
   function sanitizeData(parsed){
     const raw = parsed && typeof parsed === 'object' ? parsed : {};
     const cuentas = Array.isArray(raw.cuentas) ? raw.cuentas.slice(0,MAX_RECORDS).flatMap(c=>{
       const nombre = safeKey(c && c.nombre);
       if(!nombre) return [];
       const rendimiento = c.rendimiento && Number.isFinite(Number(c.rendimiento.ea)) && Number(c.rendimiento.ea) >= 0 && Number(c.rendimiento.ea) <= 100 ? {ea:Number(c.rendimiento.ea)} : null;
-      return [{id:cleanText(c.id,40) || uid(), nombre, saldoBase:safeAmount(c.saldoBase), incluirTotal:!!c.incluirTotal, emoji:safeEmoji(c.emoji), color:safeColor(c.color), oculto:!!c.oculto, rendimiento, automaticos:sanitizeAutomaticos(c.automaticos), lastAccrual:safeDate(c.lastAccrual)}];
+      return [{id:cleanText(c.id,40) || uid(), nombre, saldoBase:safeAmount(c.saldoBase), incluirTotal:!!c.incluirTotal, emoji:safeEmoji(c.emoji), color:safeColor(c.color), oculto:!!c.oculto, rendimiento, automaticos:sanitizeAutomaticos(c.automaticos), lastAccrual:safeDate(c.lastAccrual),
+        // rendDia: último día cuyo interés ya se acreditó. Las cuentas de versiones anteriores lo toman de lastAccrual.
+        rendDia: DIA_RE.test(c.rendDia || '') ? c.rendDia : dayKey(new Date(safeDate(c.lastAccrual))),
+        rendHist: sanitizeRendHist(c.rendHist)}];
     }) : [];
     const movimientos = Array.isArray(raw.movimientos) ? raw.movimientos.slice(0,MAX_RECORDS).flatMap(m=>{
       const cuenta = safeKey(m && m.cuenta), monto = safePositiveAmount(m && m.monto);
@@ -623,7 +636,7 @@
   // "__proto__"/"constructor"/"prototype" ni claves desconocidas — evita
   // contaminación del prototipo si algún día esta clave se escribe desde
   // fuera del propio código (defensa en profundidad).
-  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','ocultarTC','ocultarGraficas','ocultarGraficasTC','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen','atajoScriptId','atajoDeploymentId'];
+  const SETTINGS_ALLOWED_KEYS = ['rendNocturno','rendHash','clientId','sheetId','ocultar','ocultarTC','ocultarGraficas','ocultarGraficasTC','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen','atajoScriptId','atajoDeploymentId'];
   const SHEET_ID_RE = /^[A-Za-z0-9_-]{20,100}$/;
   function safeMergeSettings(target, parsed){
     if(!parsed || typeof parsed !== 'object') return target;
@@ -651,6 +664,8 @@
     target.atajoDeploymentId = /^[A-Za-z0-9_-]{20,200}$/.test(target.atajoDeploymentId || '') ? target.atajoDeploymentId : '';
     target.atajoClave = /^[a-f0-9]{48}$/.test(target.atajoClave || '') ? target.atajoClave : '';
     target.atajoCuentasHash = /^[a-z0-9]{1,16}$/.test(target.atajoCuentasHash || '') ? target.atajoCuentasHash : '';
+    target.rendNocturno = !!target.rendNocturno;
+    target.rendHash = /^[a-z0-9]{1,16}$/.test(target.rendHash || '') ? target.rendHash : '';
     const columnMap = {};
     if(target.columnMap && typeof target.columnMap === 'object' && !Array.isArray(target.columnMap)){
       Object.keys(target.columnMap).slice(0,MAX_RECORDS).forEach(name=>{
@@ -781,6 +796,8 @@
   function computeBalanceSeries(rangeDays){
     const dateSet = new Set();
     data.movimientos.forEach(m=> dateSet.add(dayKey(m.fecha)));
+    // Cada día con abono de intereses también es un punto de la gráfica.
+    data.cuentas.forEach(c=>(c.rendHist || []).forEach(([k])=>dateSet.add(k)));
     const hoy = dayKey(new Date());
     dateSet.add(hoy);
     let dateList = Array.from(dateSet).sort();
@@ -791,8 +808,12 @@
     }
     const series = {};
     data.cuentas.forEach(c=>{
+      const hist = c.rendHist || [];
       series[c.nombre] = dateList.map(d=>{
+        // saldoBase ya incluye todos los intereses; se restan los acreditados después de "d"
+        // para que la gráfica muestre cómo fue creciendo el saldo día a día.
         let s = c.saldoBase;
+        hist.forEach(([k, v])=>{ if(k > d) s -= v; });
         data.movimientos.forEach(m=>{
           if(m.cuenta!==c.nombre) return;
           if(dayKey(m.fecha) <= d) s += (m.tipo==='Ingreso' ? m.monto : -m.monto);
@@ -1089,26 +1110,61 @@
     };
   });
 
-  function accrueInterest(){
-    const now = Date.now();
-    let changed = false;
-    data.cuentas.forEach(c=>{
-      if(!c.lastAccrual){ c.lastAccrual = new Date(now).toISOString(); changed = true; return; }
-      if(!c.rendimiento) return;
-      const last = new Date(c.lastAccrual).getTime();
-      const days = Math.floor((now-last)/86400000);
-      if(days>=1){
-        const dailyRate = Math.pow(1 + c.rendimiento.ea/100, 1/365) - 1;
-        for(let i=0;i<days;i++){
-          const actual = saldoCuenta(c.nombre);
-          if(actual > 0) c.saldoBase += actual*dailyRate; // nunca "rinde" un saldo negativo
-        }
-        c.lastAccrual = new Date(last + days*86400000).toISOString();
-        changed = true;
-      }
-    });
-    if(changed) save();
+  // ---------- Rendimiento (interés compuesto diario) ----------
+  // - Se acredita al comenzar cada día (medianoche, hora del teléfono), sin importar a
+  //   qué hora se creó la cuenta o se activó el rendimiento.
+  // - El interés de cada medianoche se calcula sobre el saldo con el que cerró el día
+  //   anterior, con la tasa diaria equivalente a la E.A.: (1 + EA)^(1/365) − 1.
+  // - No se registra como movimiento: se suma al saldo inicial (saldoBase). Cada abono se
+  //   anota en rendHist ([día, monto]) para que la gráfica muestre la evolución día a día.
+  // - Si la app estuvo cerrada varios días, al abrirla se acreditan todos los días que
+  //   faltaban, cada uno sobre el saldo correcto de ese día.
+  function sumarDias(key, n){
+    const [y, m, d] = key.split('-').map(Number);
+    return dayKey(new Date(y, m - 1, d + n));
   }
+  function accrueInterest(){
+    const hoy = dayKey(new Date());
+    let cambio = false, abono = false;
+    data.cuentas.forEach(c=>{
+      if(!DIA_RE.test(c.rendDia || '')){ c.rendDia = hoy; cambio = true; return; }
+      // Sin rendimiento, la fecha sigue a "hoy": si se activa después, cuenta desde ese día.
+      if(!c.rendimiento){ if(c.rendDia !== hoy){ c.rendDia = hoy; cambio = true; } return; }
+      if(c.rendDia >= hoy) return;
+      const tasaDia = Math.pow(1 + c.rendimiento.ea / 100, 1 / 365) - 1;
+      const movs = data.movimientos.filter(m=>m.cuenta === c.nombre).map(m=>[dayKey(m.fecha), m.tipo === 'Ingreso' ? m.monto : -m.monto]);
+      let dia = c.rendDia, vueltas = 0;
+      while(dia < hoy && vueltas++ < 3700){
+        const siguiente = sumarDias(dia, 1);
+        let saldo = c.saldoBase;            // saldo al cierre de "dia"
+        movs.forEach(([k, v])=>{ if(k <= dia) saldo += v; });
+        const interes = saldo > 0 ? redondear2(saldo * tasaDia) : 0; // un saldo negativo no rinde
+        if(interes > 0){
+          c.saldoBase = redondear2(c.saldoBase + interes);
+          c.rendHist.push([siguiente, interes]);
+          abono = true;
+        }
+        dia = siguiente;
+      }
+      c.rendDia = hoy;
+      if(c.rendHist.length > MAX_REND_HIST) c.rendHist = c.rendHist.slice(-MAX_REND_HIST);
+      cambio = true;
+    });
+    if(cambio) save();
+    // La hoja de Google recibe los saldos nuevos en la próxima sincronización.
+    if(abono) marcarSaldosSheet();
+    return abono;
+  }
+  // Si la app queda abierta al pasar la medianoche, el abono se hace en ese momento.
+  setInterval(()=>{
+    if(document.visibilityState !== 'visible') return;
+    if(data.cuentas.some(c=>c.rendimiento && c.rendDia && c.rendDia < dayKey(new Date()))){
+      if(accrueInterest()){ render(); renderGraficas(); }
+    }
+  }, 60000);
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState === 'visible' && accrueInterest()){ render(); renderGraficas(); }
+  });
 
   // ---------- Movimientos automáticos programados ----------
   function addInterval(d, frecuencia){
@@ -1617,6 +1673,7 @@
   document.getElementById('btnSettings').onclick = ()=>{
     document.getElementById('atajoSettingsEstado').textContent = atajoConfigurado() ? 'Activo' : 'Configurar';
     document.getElementById('bloqueoSettingsEstado').textContent = leerLock() ? 'Activo' : 'Desactivado';
+    renderNocturnoPill();
     toggleOverlay('overlaySettings', true);
   };
   document.getElementById('cancelSettings').onclick = ()=>toggleOverlay('overlaySettings', false);
@@ -1867,7 +1924,7 @@
   const ATAJO_CLAVE_RE = /^[a-f0-9]{48}$/;
   const ATAJO_ID_RE = /^[A-Za-z0-9-]{8,60}$/;
   // Versión del código de la bandeja. Si la del usuario es más vieja, se le pide actualizarla.
-  const BANDEJA_VERSION = 5;
+  const BANDEJA_VERSION = 6;
   let avisoVersionBandeja = false;
 
   function atajoConfigurado(){
@@ -1883,16 +1940,172 @@
     return settings.atajoClave;
   }
 
+  // Parte nocturna de la bandeja. Sin los intereses de cada noche, el código no menciona
+  // ningún servicio con permisos (Apps Script los detecta leyendo el código), así la
+  // bandeja sigue funcionando sin pedir autorización.
+  function codigoBandejaSinNocturno(){
+    return `
+function guardarRend_(p) {
+  return salida_({ ok: false, error: 'Tu bandeja no tiene activados los intereses de cada noche' });
+}
+function apagarRend_() {
+  const r = rend_();
+  if (r) { r.activo = false; props_().setProperty('rend', JSON.stringify(r)); }
+  return salida_({ ok: true });
+}
+// Por si quedó un activador de una versión anterior: no hace nada.
+function rendimientoDiario() {}
+function activadorDesdeEnlace_() {}
+`;
+  }
+  function codigoBandejaNocturno(){
+    return `
+const MAX_DIAS_REND = 400;     // días que se ponen al día como máximo en una ejecución
+const MAX_REND_BYTES = 9000;   // límite de Google por propiedad (~9 KB)
+const DIA_RE = /^\\d{4}-\\d{2}-\\d{2}$/;
+const TZ_RE = /^[A-Za-z][A-Za-z0-9_+\\/-]{1,59}$/;
+
+// Reckly envía el estado cada vez que cambia un saldo (y al menos una vez al día).
+function guardarRend_(p) {
+  const sheetId = String(p.sheetId || '');
+  const tz = String(p.tz || '');
+  const dia = String(p.dia || '');
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(sheetId)) return salida_({ ok: false, error: 'Hoja inválida' });
+  if (!TZ_RE.test(tz)) return salida_({ ok: false, error: 'Zona horaria inválida' });
+  if (!DIA_RE.test(dia)) return salida_({ ok: false, error: 'Fecha inválida' });
+  if (!Array.isArray(p.cuentas) || p.cuentas.length > MAX_CUENTAS) return salida_({ ok: false, error: 'Lista de cuentas inválida' });
+  const cuentas = [];
+  for (let i = 0; i < p.cuentas.length; i++) {
+    const c = p.cuentas[i] || {};
+    const n = texto_(c.n, 60);
+    const col = Number(c.c), s = Number(c.s), e = Number(c.e);
+    if (!n) continue;
+    if (!(Number.isInteger(col) && col >= 0 && col <= 1024)) return salida_({ ok: false, error: 'Columna inválida' });
+    if (!isFinite(s) || Math.abs(s) > 1e12) return salida_({ ok: false, error: 'Saldo inválido' });
+    if (!isFinite(e) || e < 0 || e > 100) return salida_({ ok: false, error: 'Tasa inválida' });
+    cuentas.push({ n: n, c: col, s: red_(s), t: !!c.t, e: e });
+  }
+  const previo = rend_();
+  const r = { activo: true, sheetId: sheetId, tz: tz, dia: dia, cuentas: cuentas, ultimo: previo ? previo.ultimo || null : null };
+  const json = JSON.stringify(r);
+  if (json.length > MAX_REND_BYTES) return salida_({ ok: false, error: 'Demasiadas cuentas para los intereses de cada noche' });
+  props_().setProperty('rend', json);
+  asegurarActivador_(tz);
+  return salida_({ ok: true });
+}
+
+function apagarRend_() {
+  const r = rend_();
+  if (r) { r.activo = false; props_().setProperty('rend', JSON.stringify(r)); }
+  quitarActivadores_();
+  return salida_({ ok: true });
+}
+
+function activadores_() {
+  return ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'rendimientoDiario'; });
+}
+function quitarActivadores_() {
+  activadores_().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  props_().deleteProperty('rendTz');
+}
+// Un solo activador diario, entre las 12 y la 1 de la mañana en la zona horaria del teléfono.
+function asegurarActivador_(tz) {
+  const lista = activadores_();
+  if (lista.length === 1 && props_().getProperty('rendTz') === tz) return;
+  lista.forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('rendimientoDiario').timeBased().everyDays(1).atHour(0).nearMinute(5).inTimezone(tz).create();
+  props_().setProperty('rendTz', tz);
+}
+function activadorDesdeEnlace_() {
+  const r = rend_();
+  if (r && r.activo) { try { asegurarActivador_(r.tz); } catch (err) {} }
+}
+
+function diaMas_(dia) {
+  const x = dia.split('-').map(Number);
+  return Utilities.formatDate(new Date(Date.UTC(x[0], x[1] - 1, x[2] + 1, 12)), 'UTC', 'yyyy-MM-dd');
+}
+
+// Lo ejecuta Google cada medianoche (activador).
+function rendimientoDiario() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return;
+  try { procesarRend_(); } finally { lock.releaseLock(); }
+}
+
+function procesarRend_() {
+  const r = rend_();
+  if (!r || !r.activo || !TZ_RE.test(r.tz) || !DIA_RE.test(r.dia)) return;
+  const hoy = Utilities.formatDate(new Date(), r.tz, 'yyyy-MM-dd');
+  if (!(r.dia < hoy)) return;
+  // Movimientos del botón rápido que Reckly todavía no importó: también cuentan.
+  const pend = pendientes_().map(function (m) {
+    return { n: m.cuenta, d: Utilities.formatDate(new Date(m.fecha), r.tz, 'yyyy-MM-dd'), v: m.tipo === 'Ingreso' ? m.monto : -m.monto };
+  });
+  let dia = r.dia, vueltas = 0, interes = 0;
+  while (dia < hoy && vueltas++ < MAX_DIAS_REND) {
+    r.cuentas.forEach(function (c) {
+      if (!(c.e > 0)) return;
+      let saldo = c.s;                       // saldo al cierre de "dia"
+      pend.forEach(function (m) { if (m.n === c.n && m.d <= dia) saldo += m.v; });
+      const i = saldo > 0 ? red_(saldo * (Math.pow(1 + c.e / 100, 1 / 365) - 1)) : 0;
+      if (i > 0) { c.s = red_(c.s + i); interes += i; }
+    });
+    dia = diaMas_(dia);
+  }
+  r.dia = hoy;
+  let error = '';
+  if (interes > 0) {
+    try { escribirHoja_(r, pend); }
+    catch (err) { error = String((err && err.message) || err).slice(0, 200); }
+  }
+  r.ultimo = { dia: hoy, interes: red_(interes), error: error };
+  props_().setProperty('rend', JSON.stringify(r));
+}
+
+// Agrega una fila a "Saldos" y actualiza el saldo total de "Resumen".
+function escribirHoja_(r, pend) {
+  const libro = SpreadsheetApp.openById(r.sheetId);
+  const hoja = libro.getSheetByName('Saldos');
+  if (!hoja) throw new Error('No se encontró la pestaña Saldos');
+  let max = 1;
+  r.cuentas.forEach(function (c) { if (c.c > max) max = c.c; });
+  const fila = [];
+  for (let i = 0; i <= max; i++) fila.push('');
+  let total = 0;
+  r.cuentas.forEach(function (c) {
+    let s = c.s;
+    pend.forEach(function (m) { if (m.n === c.n) s += m.v; });
+    s = red_(s);
+    if (c.t) total += s;
+    if (c.c >= 2) fila[c.c] = s;
+  });
+  fila[0] = new Date();
+  fila[1] = red_(total);
+  hoja.appendRow(fila);
+  const res = libro.getSheetByName('Resumen');
+  if (res) {
+    res.getRange(6, 2).setValue(red_(total));
+    res.getRange(7, 2).setValue('Actualizado ' + Utilities.formatDate(new Date(), r.tz, 'dd/MM/yyyy HH:mm') + ' · intereses');
+  }
+}
+`;
+  }
+
   // Código de la bandeja que el usuario pega en Extensiones › Apps Script de su hoja.
   function codigoBandeja(clave){
+    const nocturno = !!settings.rendNocturno;
     return `// Reckly · Bandeja de los botones rápidos (iPhone y Android)
 // Reckly la instala sola. Si la instalas a mano: pega este código en un proyecto de
 // Apps Script y usa Implementar > Nueva implementación > Aplicación web
 //   Ejecutar como: Yo   ·   Quién tiene acceso: Cualquier usuario
-// No usa ningún permiso de tu cuenta de Google: solo su propio almacenamiento.
+${nocturno
+  ? '// Intereses de cada noche ACTIVADOS: usa permiso para editar la hoja de Reckly y\n// para ejecutarse sola una vez al día (activador de medianoche).'
+  : '// No usa ningún permiso de tu cuenta de Google: solo su propio almacenamiento.'}
 // La clave de abajo es secreta: no compartas este código ni la URL.
 const CLAVE = '${clave}';
 const VERSION = ${BANDEJA_VERSION};
+const NOCTURNO = ${nocturno};
 const MAX_PENDIENTES = 500;
 const MAX_CUERPO = 65536;         // bytes máximos por petición
 const MAX_AGREGAR_MINUTO = 20;    // movimientos nuevos por minuto
@@ -1914,6 +2127,12 @@ function doGet(e) {
       cache.remove('imp_' + codigo);
       return ContentService.createTextOutput(config).setMimeType(ContentService.MimeType.JSON);
     }
+  }
+  // Con los intereses de cada noche, abrir este enlace es el paso de "Autorizar":
+  // Google pide el permiso y luego se asegura el activador de medianoche.
+  if (NOCTURNO) {
+    activadorDesdeEnlace_();
+    return ContentService.createTextOutput('✅ Bandeja autorizada. Ya puedes volver a Reckly.');
   }
   return salida_({ ok: true });
 }
@@ -1943,6 +2162,8 @@ function doPost(e) {
     if (p.accion === 'cuentas') return salida_({ ok: true, cuentas: cuentas_() });
     if (p.accion === 'guardarCuentas') return guardarCuentas_(p);
     if (p.accion === 'prepararImport') return prepararImport_(p);
+    if (p.accion === 'guardarRend') return guardarRend_(p);
+    if (p.accion === 'apagarRend') return apagarRend_();
     return salida_({ ok: false, error: 'Acción desconocida' });
   } finally {
     lock.releaseLock();
@@ -2037,7 +2258,9 @@ function agregar_(p) {
 }
 
 function leer_() {
-  return salida_({ ok: true, version: VERSION, movimientos: pendientes_() });
+  const r = rend_();
+  return salida_({ ok: true, version: VERSION, movimientos: pendientes_(), nocturno: NOCTURNO,
+    rend: r ? { activo: !!r.activo, ultimo: r.ultimo || null } : null });
 }
 
 function confirmar_(p) {
@@ -2079,6 +2302,19 @@ function prepararImport_(p) {
   return salida_({ ok: true, codigo: codigo });
 }
 
+// ---------- Intereses de cada noche ----------
+// Reckly guarda aquí (Propiedades del script) el saldo de cada cuenta, su tasa E.A. y la
+// columna que ocupa en la pestaña Saldos. Cada medianoche se suma el interés del día
+// con la misma fórmula de Reckly: interés compuesto diario, (1 + EA)^(1/365) − 1.
+function red_(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+
+function rend_() {
+  try {
+    const r = JSON.parse(props_().getProperty('rend') || 'null');
+    return r && typeof r === 'object' && Array.isArray(r.cuentas) ? r : null;
+  } catch (err) { return null; }
+}
+${nocturno ? codigoBandejaNocturno() : codigoBandejaSinNocturno()}
 function salida_(obj) {
   // Los atajos muestran "mensaje" en la notificación, también cuando hay un error.
   if (obj && obj.ok === false && !obj.mensaje) obj.mensaje = '❌ ' + obj.error;
@@ -2172,15 +2408,19 @@ function salida_(obj) {
   }
 
   function manifiestoBandeja(){
-    return JSON.stringify({
+    return JSON.stringify(Object.assign({
       timeZone: 'America/Bogota',
       runtimeVersion: 'V8',
       exceptionLogging: 'STACKDRIVER',
       webapp: { access: 'ANYONE_ANONYMOUS', executeAs: 'USER_DEPLOYING' }
-    }, null, 2);
+    }, settings.rendNocturno ? {
+      // Intereses de cada noche: editar la hoja de Reckly y ejecutarse sola a medianoche.
+      oauthScopes: ['https://www.googleapis.com/auth/spreadsheets', 'https://www.googleapis.com/auth/script.scriptapp']
+    } : {}), null, 2);
   }
 
-  async function instalarBandeja(token, avance){
+  async function instalarBandeja(token, avance, opciones){
+    const sinPrueba = !!(opciones && opciones.sinPrueba);
     const clave = asegurarClaveAtajo();
     // 1) Proyecto (se reutiliza si ya existe: así la URL no cambia al actualizar).
     let scriptId = settings.atajoScriptId;
@@ -2221,6 +2461,9 @@ function salida_(obj) {
     const url = web ? String(web.webApp.url) : '';
     if(!ATAJO_URL_RE.test(url)) throw new Error('Google no devolvió la dirección de la bandeja');
     settings.atajoDeploymentId = String(dep.deploymentId || '');
+    // Con permisos nuevos la bandeja no responde hasta que el usuario la autoriza:
+    // ese paso lo guía la pantalla de los intereses de cada noche.
+    if(sinPrueba){ settings.atajoUrl = url; saveSettingsLS(); return url; }
     // 5) Prueba real: Google puede tardar unos segundos en activar la publicación.
     avance('Comprobando que responde…');
     let ultimoError = null;
@@ -2292,7 +2535,8 @@ function salida_(obj) {
         avisoVersionBandeja = true;
         setTimeout(()=>showToast('⚡ Hay una versión nueva de tu bandeja: Ajustes › ⚡ › "Actualizar mi bandeja" (un toque)'), 2600);
       }
-      if(bandejaVersionVista >= 3) sincronizarCuentasBandeja(false);
+      leerEstadoNocturno(j);
+      if(bandejaVersionVista >= 3) sincronizarCuentasBandeja(false).then(()=>sincronizarRendBandeja(false));
       const lista = Array.isArray(j.movimientos) ? j.movimientos.slice(0, 500) : [];
       const procesados = [];
       const sinCuenta = new Set();
@@ -2385,8 +2629,174 @@ function salida_(obj) {
   function programarSyncCuentas(){
     if(!atajoConfigurado() || bandejaVersionVista < 3) return;
     clearTimeout(cuentasSyncTimer);
-    cuentasSyncTimer = setTimeout(()=>sincronizarCuentasBandeja(false), 1500);
+    cuentasSyncTimer = setTimeout(async ()=>{ await sincronizarCuentasBandeja(false); sincronizarRendBandeja(false); }, 1500);
   }
+
+  // ---------- Intereses de cada noche ----------
+  // La bandeja (en la cuenta de Google del usuario) tiene un activador que corre cada
+  // medianoche: suma el interés del día a las cuentas con rendimiento y lo anota en la
+  // hoja (Saldos y Resumen), aunque Reckly esté cerrada. Para eso Reckly le envía el
+  // saldo, la tasa y la columna de cada cuenta cada vez que cambian. Al abrir Reckly, la
+  // app hace el mismo cálculo (misma fórmula y redondeo) y vuelve a enviar su estado.
+  const TZ_RE = /^[A-Za-z][A-Za-z0-9_+\/-]{1,59}$/;
+  let bandejaNocturnoVista = false;  // el código instalado incluye la parte nocturna
+  let bandejaRendInfo = null;        // { activo, ultimo:{dia, interes, error} }
+  let nocturnoAutorizado = null;     // null: sin comprobar · true/false
+  function leerEstadoNocturno(j){
+    bandejaNocturnoVista = !!(j && j.nocturno);
+    bandejaRendInfo = j && j.rend && typeof j.rend === 'object' ? j.rend : null;
+    if(bandejaNocturnoVista) nocturnoAutorizado = true;
+  }
+  function zonaHoraria(){
+    let tz = '';
+    try{ tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; }catch(e){}
+    return TZ_RE.test(tz) ? tz : 'America/Bogota';
+  }
+  function nocturnoListo(){
+    return !!settings.rendNocturno && atajoConfigurado() && bandejaNocturnoVista && bandejaVersionVista >= 6
+      && !!settings.syncActivo && SHEET_ID_RE.test(settings.sheetId || '');
+  }
+  function estadoRend(){
+    if(accrueInterest()) render(); // el estado siempre sale con los intereses de hoy ya sumados
+    return {
+      sheetId: settings.sheetId, tz: zonaHoraria(), dia: dayKey(new Date()),
+      cuentas: data.cuentas.slice(0, 200).map(c=>({
+        n: c.nombre,
+        c: hasOwn(settings.columnMap, c.nombre) ? settings.columnMap[c.nombre] : 0,
+        s: redondear2(saldoCuenta(c.nombre)),
+        t: !!c.incluirTotal,
+        e: c.rendimiento ? Number(c.rendimiento.ea) || 0 : 0
+      }))
+    };
+  }
+  async function sincronizarRendBandeja(forzar){
+    if(!nocturnoListo() || bloqueada) return false;
+    const estado = estadoRend();
+    const h = hashTexto(JSON.stringify(estado));
+    if(!forzar && h === settings.rendHash) return true;
+    try{
+      await llamarBandeja(Object.assign({accion:'guardarRend'}, estado));
+      settings.rendHash = h;
+      saveSettingsLS();
+      if(bandejaRendInfo) bandejaRendInfo.activo = true; else bandejaRendInfo = { activo: true, ultimo: null };
+      return true;
+    }catch(e){
+      logSecurityEvent('atajo_bandeja_error', 'guardarRend: ' + errorTexto(e));
+      return false;
+    }
+  }
+  function renderNocturnoPill(){
+    const pill = document.getElementById('nocturnoPill');
+    if(!pill) return;
+    pill.textContent = !settings.rendNocturno ? 'Apagado' : (nocturnoAutorizado === false ? 'Falta autorizar' : 'Activo');
+  }
+  function fechaCorta(dia){
+    const x = String(dia || '').split('-').map(Number);
+    return x.length === 3 ? new Date(x[0], x[1] - 1, x[2]).toLocaleDateString('es-CO', { day: 'numeric', month: 'short' }) : '';
+  }
+  function renderNocturno(){
+    const est = document.getElementById('nocturnoEstado');
+    const drive = !!settings.syncActivo && SHEET_ID_RE.test(settings.sheetId || '');
+    const activo = !!settings.rendNocturno;
+    const falta = activo && nocturnoAutorizado === false;
+    const btnAct = document.getElementById('btnNocturnoActivar');
+    btnAct.style.display = activo ? 'none' : 'flex';
+    btnAct.disabled = !drive;
+    document.getElementById('btnNocturnoAutorizar').style.display = falta ? 'flex' : 'none';
+    document.getElementById('btnNocturnoDesactivar').style.display = activo ? 'flex' : 'none';
+    document.getElementById('nocturnoPasos').style.display = activo && !falta ? 'none' : '';
+    let texto, on = false;
+    if(!drive) texto = 'Primero conecta Google Drive (botón "Conectar" en la pantalla principal).';
+    else if(!activo) texto = 'Apagado. Reckly suma los intereses solo cuando la abres.';
+    else if(falta) texto = '⚠️ Falta autorizar tu bandeja. Mientras tanto, tus botones rápidos tampoco funcionan.';
+    else if(nocturnoAutorizado === null) texto = 'Comprobando tu bandeja…';
+    else {
+      on = true;
+      const u = bandejaRendInfo && bandejaRendInfo.ultimo;
+      if(u && u.error) texto = '⚠️ La última noche (' + fechaCorta(u.dia) + ') no se pudo escribir en la hoja: ' + cleanText(String(u.error), 160);
+      else if(u && u.dia) texto = '✅ Activo. Última actualización: ' + fechaCorta(u.dia) + (u.interes > 0 ? ' (+' + fmt(u.interes) + ' en intereses)' : '') + '.';
+      else texto = '✅ Activo. La primera actualización será esta medianoche.';
+      if(!data.cuentas.some(c=>c.rendimiento)) texto += ' Aún no tienes cuentas con rendimiento.';
+    }
+    est.className = 'atajo-estado' + (on ? ' on' : '');
+    est.textContent = texto;
+    renderNocturnoPill();
+  }
+  // Pregunta a la bandeja si ya responde con la parte nocturna (si no, falta autorizar).
+  async function comprobarNocturno(){
+    if(!settings.rendNocturno || !atajoConfigurado()){ renderNocturno(); return; }
+    try{
+      const j = await llamarBandeja({accion:'leer'});
+      bandejaVersionVista = Number(j.version) || 1;
+      leerEstadoNocturno(j);
+      nocturnoAutorizado = !!j.nocturno;
+      if(nocturnoAutorizado) await sincronizarRendBandeja(true);
+    }catch(e){
+      nocturnoAutorizado = false;
+    }
+    renderNocturno();
+  }
+  document.getElementById('openNocturno').onclick = ()=>{
+    toggleOverlay('overlaySettings', false);
+    document.getElementById('nocturnoProgreso').textContent = '';
+    renderNocturno();
+    toggleOverlay('overlayNocturno', true);
+    comprobarNocturno();
+  };
+  document.getElementById('closeNocturno').onclick = ()=>toggleOverlay('overlayNocturno', false);
+  document.getElementById('btnNocturnoActivar').onclick = ()=>{
+    if(!settings.syncActivo || !SHEET_ID_RE.test(settings.sheetId || '')){ showToast('Primero conecta Google Drive'); return; }
+    // El permiso se pide dentro del toque (si no, el navegador bloquea la ventana de Google).
+    const tokenP = pedirTokenScript();
+    const btn = document.getElementById('btnNocturnoActivar');
+    const prog = document.getElementById('nocturnoProgreso');
+    btn.disabled = true;
+    prog.textContent = 'Esperando el permiso de Google…';
+    tokenP.then(token=>{
+      settings.rendNocturno = true; // el código y los permisos de la bandeja dependen de esto
+      settings.rendHash = '';
+      return instalarBandeja(token, txt=>{ prog.textContent = txt; }, { sinPrueba: true });
+    }).then(()=>{
+      saveSettingsLS();
+      nocturnoAutorizado = false;
+      prog.textContent = 'Falta un paso: toca "Autorizar en Google".';
+      logSecurityEvent('atajo_configurado', 'Intereses de cada noche: bandeja actualizada, falta autorizar');
+      renderAtajoEstado();
+      renderNocturno();
+    }).catch(e=>{
+      settings.rendNocturno = false;
+      saveSettingsLS();
+      prog.textContent = explicarErrorInstalacion(e).texto;
+      logSecurityEvent('atajo_bandeja_error', 'Intereses de cada noche: ' + errorTexto(e));
+      renderNocturno();
+    }).finally(()=>{ btn.disabled = false; });
+  };
+  document.getElementById('btnNocturnoAutorizar').onclick = ()=>{
+    if(!ATAJO_URL_RE.test(settings.atajoUrl || '')) return;
+    window.open(settings.atajoUrl, '_blank', 'noopener');
+    document.getElementById('nocturnoProgreso').textContent = 'Cuando termines en Google, vuelve a Reckly: se comprueba sola.';
+  };
+  // Al volver de autorizar, se comprueba sola.
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState === 'visible' && document.getElementById('overlayNocturno').classList.contains('show') && settings.rendNocturno && nocturnoAutorizado === false){
+      document.getElementById('nocturnoProgreso').textContent = 'Comprobando…';
+      setTimeout(()=>comprobarNocturno().then(()=>{
+        document.getElementById('nocturnoProgreso').textContent = nocturnoAutorizado ? '✅ Listo: tu hoja se actualizará cada medianoche.' : 'Tu bandeja todavía no responde. Si ya autorizaste, espera unos segundos y toca "Autorizar en Google" otra vez.';
+      }), 1200);
+    }
+  });
+  document.getElementById('btnNocturnoDesactivar').onclick = async ()=>{
+    if(!confirm('¿Desactivar los intereses de cada noche?\n\nTu hoja solo se actualizará cuando abras Reckly. Los botones rápidos siguen funcionando.')) return;
+    try{ if(atajoConfigurado()) await llamarBandeja({accion:'apagarRend'}); }
+    catch(e){ logSecurityEvent('atajo_bandeja_error', 'apagarRend: ' + errorTexto(e)); }
+    settings.rendNocturno = false;
+    settings.rendHash = '';
+    saveSettingsLS();
+    if(bandejaRendInfo) bandejaRendInfo.activo = false;
+    document.getElementById('nocturnoProgreso').textContent = '';
+    renderNocturno();
+    showToast('Intereses de cada noche desactivados');
+  };
 
   // ---------- Android: botón automático con HTTP Shortcuts ----------
   // Android no deja que una app web cree un mosaico de Ajustes rápidos ni un widget.
@@ -2617,8 +3027,10 @@ showToast(r.mensaje);
     settings.atajoUrl = '';
     settings.atajoClave = '';
     settings.atajoCuentasHash = '';
+    settings.rendNocturno = false; settings.rendHash = '';
     saveSettingsLS();
     renderAtajoEstado();
+    renderNocturnoPill();
     logSecurityEvent('atajo_desactivado', 'Bandeja del atajo desactivada por el usuario');
     showToast('Atajo desactivado');
   };
@@ -2863,7 +3275,7 @@ showToast(r.mensaje);
       c.emoji = selectedEmoji; c.color = selectedColor;
       c.rendimiento = tieneRend ? {ea: ea} : null;
       // Al activar el rendimiento, empieza a contar desde hoy (no desde la creación de la cuenta).
-      if(tieneRend && !teniaRend) c.lastAccrual = new Date().toISOString();
+      if(tieneRend && !teniaRend) c.rendDia = dayKey(new Date());
       c.automaticos = automaticos;
       if(oldNombre !== nombre){
         // El nombre es la "llave" de la cuenta en todos los datos: se actualiza en todos lados.
@@ -2886,7 +3298,8 @@ showToast(r.mensaje);
         emoji: selectedEmoji, color: selectedColor, oculto: false,
         rendimiento: tieneRend ? {ea: ea} : null,
         automaticos,
-        lastAccrual: new Date().toISOString()
+        lastAccrual: new Date().toISOString(),
+        rendDia: dayKey(new Date()), rendHist: []
       });
     }
     save();
