@@ -587,7 +587,7 @@
   // "__proto__"/"constructor"/"prototype" ni claves desconocidas — evita
   // contaminación del prototipo si algún día esta clave se escribe desde
   // fuera del propio código (defensa en profundidad).
-  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','ocultarTC','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen','atajoScriptId','atajoDeploymentId'];
+  const SETTINGS_ALLOWED_KEYS = ['clientId','sheetId','ocultar','ocultarTC','ocultarGraficas','ocultarGraficasTC','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen','atajoScriptId','atajoDeploymentId'];
   const SHEET_ID_RE = /^[A-Za-z0-9_-]{20,100}$/;
   function safeMergeSettings(target, parsed){
     if(!parsed || typeof parsed !== 'object') return target;
@@ -598,6 +598,9 @@
     target.ocultar = !!target.ocultar;
     // ocultarTC (total de tarjetas) es independiente; si no existe aún, hereda el valor anterior.
     target.ocultarTC = target.ocultarTC === undefined ? target.ocultar : !!target.ocultarTC;
+    // Las gráficas tienen su propio ojo; la primera vez heredan el estado del total.
+    target.ocultarGraficas = target.ocultarGraficas === undefined ? target.ocultar : !!target.ocultarGraficas;
+    target.ocultarGraficasTC = target.ocultarGraficasTC === undefined ? target.ocultarTC : !!target.ocultarGraficasTC;
     target.tcActivado = target.tcActivado === undefined ? undefined : !!target.tcActivado;
     // Instalaciones anteriores no tienen syncActivo: si ya tenían hoja, siguen conectadas.
     target.syncActivo = target.syncActivo === undefined ? !!target.sheetId : !!target.syncActivo;
@@ -764,7 +767,12 @@
     return { labels: dateList, series };
   }
 
+  // ¿Se oculta el monto de esta cuenta/tarjeta en las gráficas? Sí si el ojo de la
+  // gráfica está cerrado o si esa cuenta/tarjeta tiene su propio ojo cerrado.
+  function ocultaEnGrafica(c){ return !!settings.ocultarGraficas || !!(c && c.oculto); }
+  function ocultaEnGraficaTC(t){ return !!settings.ocultarGraficasTC || !!(t && t.oculto); }
   function renderDonutChart(){
+    pintarOjo(document.getElementById('btnEyeGraf'), !!settings.ocultarGraficas);
     if(typeof Chart === 'undefined'){ sinMotorGraficas('donutChart', 'donutEmpty'); return; }
     const incluidas = data.cuentas.filter(c=>c.incluirTotal);
     const valores = incluidas.map(c=>Math.max(0, saldoCuenta(c.nombre)));
@@ -789,14 +797,15 @@
         responsive: true, maintainAspectRatio: false, cutout: '62%',
         plugins: {
           legend: { display: false },
-          tooltip: { callbacks: { label: (ctx)=> ctx.label + ': ' + fmt(ctx.parsed) + ' (' + Math.round(ctx.parsed/total*100) + '%)' } }
+          tooltip: { callbacks: { label: (ctx)=> ctx.label + ': ' + (ocultaEnGrafica(incluidas[ctx.dataIndex]) ? '' : fmt(ctx.parsed) + ' ') + '(' + Math.round(ctx.parsed/total*100) + '%)' } }
         }
       }
     });
     document.getElementById('donutLegend').innerHTML = incluidas.map((c,i)=>{
       const val = valores[i];
-      const pct = total>0 ? Math.round(val/total*100) : 0;
-      return `<div class="legend-row"><span class="legend-dot" style="background:${colores[i]}"></span><span class="legend-name">${emojiPrefijo(c.emoji)}${escapeHtml(c.nombre)}</span><span class="legend-val num">${fmt(val)} · ${pct}%</span></div>`;
+      // Una cuenta con saldo pero muy pequeña frente al total muestra "<1%" en vez de "0%".
+      const pct = total>0 ? (val>0 && val/total<0.005 ? '<1' : Math.round(val/total*100)) : 0;
+      return `<div class="legend-row"><span class="legend-dot" style="background:${colores[i]}"></span><span class="legend-name">${emojiPrefijo(c.emoji)}${escapeHtml(c.nombre)}</span><span class="legend-val num">${ocultaEnGrafica(c) ? '••••' : fmt(val)} · ${pct}%</span></div>`;
     }).join('');
   }
 
@@ -814,6 +823,7 @@
     canvas.style.display = 'block';
     emptyBox.style.display = 'none';
     const { labels, series } = computeBalanceSeries(lineRangeDays || null);
+    const ejeOculto = data.cuentas.some(ocultaEnGrafica);
     const displayLabels = labels.map(d => new Date(d+'T00:00:00').toLocaleDateString('es-CO', {day:'2-digit', month:'short'}));
     const datasets = data.cuentas.map((c,i)=>({
       label: c.nombre,
@@ -830,10 +840,11 @@
         interaction: { mode: 'index', intersect: false },
         plugins: {
           legend: { display: true, position: 'bottom', labels: { boxWidth: 10, font: {size:10.5}, color: '#3c4a63' } },
-          tooltip: { callbacks: { label: (ctx)=> ctx.dataset.label + ': ' + fmt(ctx.parsed.y) } }
+          tooltip: { callbacks: { label: (ctx)=> ctx.dataset.label + ': ' + (ocultaEnGrafica(data.cuentas[ctx.datasetIndex]) ? '••••' : fmt(ctx.parsed.y)) } }
         },
         scales: {
-          y: { ticks: { font:{size:10}, callback: (v)=> '$'+(Math.abs(v)>=1000000 ? Math.round(v/1000000)+'M' : Math.abs(v)>=1000 ? Math.round(v/1000)+'k' : v) }, grid: { color:'#e4e8f0' } },
+          // Si algún monto está oculto, el eje tampoco muestra cifras (delataría los saldos).
+          y: { ticks: { font:{size:10}, callback: (v)=> ejeOculto ? '' : ((v)=> '$'+(Math.abs(v)>=1000000 ? Math.round(v/1000000)+'M' : Math.abs(v)>=1000 ? Math.round(v/1000)+'k' : v))(v) }, grid: { color:'#e4e8f0' } },
           x: { ticks: { font:{size:10}, maxRotation:0, autoSkip:true, maxTicksLimit:6 }, grid: { display:false } }
         }
       }
@@ -887,6 +898,14 @@
     renderLineChart();
   }
 
+  document.getElementById('btnEyeGraf').onclick = ()=>{
+    settings.ocultarGraficas = !settings.ocultarGraficas;
+    saveSettingsLS(); renderGraficas();
+  };
+  document.getElementById('btnEyeGrafTC').onclick = ()=>{
+    settings.ocultarGraficasTC = !settings.ocultarGraficasTC;
+    saveSettingsLS(); renderGraficasTC();
+  };
   document.querySelectorAll('.range-tab').forEach(btn=>{
     btn.onclick = ()=>{
       document.querySelectorAll('.range-tab').forEach(b=>b.classList.remove('active'));
@@ -955,6 +974,8 @@
     const disponible = Math.max(0, cupoDisponible(t.nombre));
     const total = utilizado + disponible;
     const pct = total>0 ? Math.round(utilizado/total*100) : 0;
+    const oculto = ocultaEnGraficaTC(t);
+    const m = n => oculto ? '••••' : fmt(n);
     chartDonutTC = new Chart(canvas, {
       type: 'doughnut',
       data: { labels: ['Cupo utilizado','Cupo disponible'], datasets: [{ data: [utilizado, disponible], backgroundColor: ['#c1443c','#159a80'], borderWidth: 2, borderColor:'#ffffff' }] },
@@ -962,14 +983,14 @@
         responsive: true, maintainAspectRatio: false, cutout: '62%',
         plugins: {
           legend: { display:false },
-          tooltip: { callbacks: { label:(ctx)=> ctx.label+': '+fmt(ctx.parsed) } }
+          tooltip: { callbacks: { label:(ctx)=> ctx.label+': '+(oculto ? '••••' : fmt(ctx.parsed)) } }
         }
       }
     });
     document.getElementById('donutTCLegend').innerHTML = `
-      <div class="legend-row"><span class="legend-dot" style="background:#c1443c"></span><span class="legend-name">Cupo utilizado</span><span class="legend-val num">${fmt(utilizado)} · ${pct}%</span></div>
-      <div class="legend-row"><span class="legend-dot" style="background:#159a80"></span><span class="legend-name">Cupo disponible</span><span class="legend-val num">${fmt(disponible)} · ${100-pct}%</span></div>
-      <div class="legend-row"><span class="legend-dot" style="background:var(--ink)"></span><span class="legend-name">Cupo total</span><span class="legend-val num">${fmt(total)}</span></div>
+      <div class="legend-row"><span class="legend-dot" style="background:#c1443c"></span><span class="legend-name">Cupo utilizado</span><span class="legend-val num">${m(utilizado)} · ${pct}%</span></div>
+      <div class="legend-row"><span class="legend-dot" style="background:#159a80"></span><span class="legend-name">Cupo disponible</span><span class="legend-val num">${m(disponible)} · ${100-pct}%</span></div>
+      <div class="legend-row"><span class="legend-dot" style="background:var(--ink)"></span><span class="legend-name">Cupo total</span><span class="legend-val num">${m(total)}</span></div>
     `;
   }
 
@@ -985,6 +1006,7 @@
     }
     canvas.style.display = 'block'; emptyBox.style.display = 'none';
     const { labels, data: serie } = computeCupoUtilizadoSeries(t.nombre, tcLineRangeDays || null);
+    const oculto = ocultaEnGraficaTC(t);
     const displayLabels = labels.map(d => new Date(d+'T00:00:00').toLocaleDateString('es-CO', {day:'2-digit', month:'short'}));
     chartLineTC = new Chart(canvas, {
       type: 'line',
@@ -998,10 +1020,10 @@
         interaction: { mode:'index', intersect:false },
         plugins: {
           legend: { display:false },
-          tooltip: { callbacks: { label:(ctx)=> 'Cupo utilizado: '+fmt(ctx.parsed.y) } }
+          tooltip: { callbacks: { label:(ctx)=> 'Cupo utilizado: '+(oculto ? '••••' : fmt(ctx.parsed.y)) } }
         },
         scales: {
-          y: { ticks: { font:{size:10}, callback:(v)=> '$'+(Math.abs(v)>=1000000?Math.round(v/1000000)+'M':Math.abs(v)>=1000?Math.round(v/1000)+'k':v) }, grid:{color:'#e4e8f0'} },
+          y: { ticks: { font:{size:10}, callback:(v)=> oculto ? '' : ((v)=> '$'+(Math.abs(v)>=1000000?Math.round(v/1000000)+'M':Math.abs(v)>=1000?Math.round(v/1000)+'k':v))(v) }, grid:{color:'#e4e8f0'} },
           x: { ticks: { font:{size:10}, maxRotation:0, autoSkip:true, maxTicksLimit:6 }, grid:{display:false} }
         }
       }
@@ -1010,6 +1032,7 @@
 
   function renderGraficasTC(){
     chartsTCStale = false;
+    pintarOjo(document.getElementById('btnEyeGrafTC'), !!settings.ocultarGraficasTC);
     poblarSelectorGraficaTC();
     renderDonutChartTC();
     renderLineChartTC();
@@ -1196,6 +1219,7 @@
     document.getElementById('tarjetasCount').textContent =
       data.tarjetas.length ? data.tarjetas.length + ' tarjeta' + (data.tarjetas.length>1?'s':'') + ' · ' + data.tarjetas.filter(t=>t.incluirTotal).length + ' en el total' : 'Sin tarjetas todavía';
     pintarOjo(document.getElementById('btnEyeTC'), settings.ocultarTC);
+    pintarOjo(document.getElementById('btnEyeGrafTC'), !!settings.ocultarGraficasTC);
 
     const grid = document.getElementById('tarjetasGrid');
     grid.innerHTML = '';
@@ -1266,6 +1290,7 @@
     document.getElementById('cuentasCount').textContent =
       data.cuentas.length ? data.cuentas.length + ' cuenta' + (data.cuentas.length>1?'s':'') + ' · ' + data.cuentas.filter(c=>c.incluirTotal).length + ' en el total' : 'Sin cuentas todavía';
     pintarOjo(document.getElementById('btnEye'), settings.ocultar);
+    pintarOjo(document.getElementById('btnEyeGraf'), !!settings.ocultarGraficas);
 
     const grid = document.getElementById('cuentasGrid');
     grid.innerHTML = '';
@@ -1585,6 +1610,8 @@
         preferencias: {
           ocultar: !!settings.ocultar,
           ocultarTC: !!settings.ocultarTC,
+          ocultarGraficas: !!settings.ocultarGraficas,
+          ocultarGraficasTC: !!settings.ocultarGraficasTC,
           tcActivado: !!settings.tcActivado,
           sheetId: settings.sheetId || null,
           columnMap: settings.columnMap || {}
@@ -1679,7 +1706,7 @@
 
       data = limpio;
       const p = (parsed.preferencias && typeof parsed.preferencias === 'object') ? parsed.preferencias : {};
-      const prefs = { ocultar: !!p.ocultar, ocultarTC: p.ocultarTC === undefined ? !!p.ocultar : !!p.ocultarTC, tcActivado: !!p.tcActivado || limpio.tarjetas.length > 0 };
+      const prefs = { ocultar: !!p.ocultar, ocultarTC: p.ocultarTC === undefined ? !!p.ocultar : !!p.ocultarTC, ocultarGraficas: p.ocultarGraficas === undefined ? !!p.ocultar : !!p.ocultarGraficas, ocultarGraficasTC: p.ocultarGraficasTC === undefined ? !!p.ocultar : !!p.ocultarGraficasTC, tcActivado: !!p.tcActivado || limpio.tarjetas.length > 0 };
       // Solo se acepta un sheetId con formato válido; si la copia no trae uno, se
       // conserva la hoja con la que este dispositivo ya estaba conectado.
       if(typeof p.sheetId === 'string' && SHEET_ID_RE.test(p.sheetId) && p.sheetId !== settings.sheetId){
@@ -4210,7 +4237,6 @@ showToast(r.mensaje);
     document.getElementById('pageTarjetas').style.display = settings.tcActivado ? '' : 'none';
     document.getElementById('pageGraficasTC').style.display = settings.tcActivado ? '' : 'none';
     document.getElementById('btnActivarTC').style.display = settings.tcActivado ? 'none' : 'block';
-    document.getElementById('tcDot').style.display = settings.tcActivado ? 'block' : 'none';
     const dots = document.querySelectorAll('.ind-dot');
     dots.forEach((d,i)=>{ d.style.display = i < pageCount() ? 'inline-block' : 'none'; });
     if(!settings.tcActivado && currentPageIndex >= 2){

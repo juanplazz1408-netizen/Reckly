@@ -75,7 +75,6 @@
   .icon-btn.girando svg{animation:icono-girar .7s cubic-bezier(.4,0,.2,1);}
   @keyframes icono-girar{to{transform:rotate(360deg);}}
   @media (prefers-reduced-motion:reduce){ .icon-btn, .icon-btn.girando svg{transition:none; animation:none;} }
-  .tc-dot{position:absolute; top:5px; right:5px; width:8px; height:8px; border-radius:50%; background:var(--mint-deep); border:2px solid var(--card); box-sizing:content-box;}
   .hdr-actions{display:flex; gap:8px;}
   /* Teléfonos angostos (iPhone SE, 320 px): botones un poco más pequeños para que quepan los 5. */
   @media (max-width:370px){
@@ -104,7 +103,10 @@
   /* Ver / ocultar saldos: iconos de línea (ojo y ojo tachado) en lugar de emojis. */
   .eye-btn{background:rgba(255,255,255,.12); border:1px solid rgba(255,255,255,.16); width:36px; height:36px; padding:0; border-radius:11px; color:rgba(255,255,255,.92); cursor:pointer; flex-shrink:0; display:flex; align-items:center; justify-content:center; transition:background-color .15s ease, transform .12s ease;}
   .eye-btn:active{background:rgba(255,255,255,.22); transform:scale(.93);}
-  .eye-btn svg, .cuenta-eye svg{fill:none; stroke:currentColor; stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round; pointer-events:none;}
+  .graf-eye{width:32px; height:32px; padding:0; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--ink-soft); cursor:pointer; display:flex; align-items:center; justify-content:center; margin:-6px 0; transition:background-color .15s ease, transform .12s ease;}
+  .graf-eye:active{transform:scale(.94);}
+  .graf-eye svg{width:17px; height:17px;}
+  .eye-btn svg, .graf-eye svg, .cuenta-eye svg{fill:none; stroke:currentColor; stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round; pointer-events:none;}
   .eye-btn svg{width:18px; height:18px;}
 
   .section-title{font-size:11.5px; font-weight:700; text-transform:uppercase; letter-spacing:.06em; color:var(--ink-soft); margin:18px 2px 9px; display:flex; justify-content:space-between; align-items:center;}
@@ -363,7 +365,6 @@
       </button>
       <button class="icon-btn" id="btnTC" title="Tarjetas de crédito" aria-label="Tarjetas de crédito">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.8" y="5.2" width="18.4" height="13.6" rx="2.8"/><path d="M2.8 10h18.4"/><path d="M6.8 14.8h3.6"/></svg>
-        <span class="tc-dot" id="tcDot" style="display:none;"></span>
       </button>
       <button class="icon-btn" id="btnSheetLink" title="Ver hoja de Google" aria-label="Ver hoja de Google" style="display:none;">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2.8"/><path d="M4 8.6h16"/><path d="M4 14.2h16"/><path d="M10 8.6V21"/></svg>
@@ -399,7 +400,7 @@
     <div class="pager-track" id="pagerTrack">
 
       <div class="pager-page" id="pageGraficas">
-        <div class="section-title">Distribución de cuentas</div>
+        <div class="section-title">Distribución de cuentas <button class="graf-eye" id="btnEyeGraf" aria-label="Ocultar saldos"></button></div>
         <div class="chart-card">
           <div class="chart-canvas-wrap"><canvas id="donutChart"></canvas></div>
           <div class="empty" id="donutEmpty" style="display:none;">Activa al menos una cuenta en el total para ver esta gráfica.</div>
@@ -465,7 +466,7 @@
           <select id="graficaTCSelect"></select>
         </div>
 
-        <div class="section-title">Uso actual del cupo</div>
+        <div class="section-title">Uso actual del cupo <button class="graf-eye" id="btnEyeGrafTC" aria-label="Ocultar saldos"></button></div>
         <div class="chart-card">
           <div class="chart-canvas-wrap"><canvas id="donutChartTC"></canvas></div>
           <div class="empty" id="donutTCEmpty" style="display:none;">Agrega una tarjeta para ver esta gráfica.</div>
@@ -513,7 +514,7 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div id="appBuild" data-build="2026-12-11-17" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-17</div>
+    <div id="appBuild" data-build="2026-12-11-19" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-19</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>
@@ -1054,6 +1055,6 @@
 
 <!-- "?v=" con la versión: cuando hay una versión nueva, el navegador descarga el app.js nuevo
      en lugar de usar el guardado en caché. Debe coincidir con data-build de #appBuild. -->
-<script src="app.js?v=2026-12-11-17"></script>
+<script src="app.js?v=2026-12-11-19"></script>
 </body>
 </html>
