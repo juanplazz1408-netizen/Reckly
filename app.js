@@ -23,8 +23,24 @@
   // se reintentan en la siguiente sincronización.
   const PENDING_KEY = 'finanzas-pending-sync';
   const HARDCODED_CLIENT_ID = '612254024162-kejmqp9ecnnehmgpm9liib71bf7g3u2l.apps.googleusercontent.com';
-  const EMOJIS = ['💰','💳','🏦','💵','💶','💷','💴','🪙','📈','📉','💹','📊','🧾','🧮','💼','👛','📱','☕','🛒','🎯','🐷','✈️','🏠','🚗','🎓','🎁','⭐','🔒','📆','🍽️'];
-  const COLORS = ['#2dd4a7','#38bdf8','#f59e0b','#a78bfa','#fb7185','#94a3b8','#34d399','#fbbf24','#60a5fa','#f472b6'];
+  // Íconos por categoría para el selector. Todo ícono guardado se valida contra esta lista
+  // (SAFE_EMOJIS), así que los de versiones anteriores tienen que seguir aquí.
+  const EMOJI_GRUPOS = [
+    { n:'Dinero',     e:['💰','💵','💶','💷','💴','🪙','💸','🤑','🏧','💲'] },
+    { n:'Bancos',     e:['🏦','💳','💼','👛','👜','🧾','🧮','🔒','🔐','🗝️'] },
+    { n:'Inversión',  e:['📈','📉','💹','📊','💎','🏆','🥇','🌱','🪴','🐷'] },
+    { n:'Hogar',      e:['🏠','🏡','🏢','🛋️','💡','🔌','🚿','🧺','🔑','🛠️'] },
+    { n:'Transporte', e:['🚗','🏍️','🚌','🚕','🚇','🚲','⛽','✈️','🚢','🛵'] },
+    { n:'Comida',     e:['🍽️','☕','🛒','🍔','🍕','🍎','🥗','🍺','🧁','🥖'] },
+    { n:'Ocio',       e:['🎁','🎮','🎬','🎵','🎉','⚽','🏖️','🎯','📺','🎟️'] },
+    { n:'Salud',      e:['🏥','💊','🩺','💪','❤️','🐶','🐱','👶','👪','🧴'] },
+    { n:'Estudio',    e:['🎓','📚','💻','📱','📆','⭐','✏️','🧠','🌎','📝'] }
+  ];
+  const EMOJIS = EMOJI_GRUPOS.flatMap(g=>g.e);
+  // Los 10 primeros son los de siempre (también son los colores por defecto de las gráficas).
+  const COLORS = ['#2dd4a7','#38bdf8','#f59e0b','#a78bfa','#fb7185','#94a3b8','#34d399','#fbbf24','#60a5fa','#f472b6',
+    '#10b981','#14b8a6','#06b6d4','#3b82f6','#6366f1','#8b5cf6','#d946ef','#ec4899','#f43f5e','#ef4444',
+    '#f97316','#eab308','#84cc16','#22c55e','#0f766e','#1d4ed8','#7c3aed','#be185d','#b45309','#64748b'];
   const MAX_AMOUNT = 1000000000000;
   const MAX_RECORDS = 10000;
   const SAFE_COLORS = new Set(COLORS);
@@ -2450,33 +2466,77 @@ showToast(r.mensaje);
     showToast('Atajo desactivado');
   };
 
-  // ---------- Selector de emoji / color ----------
-  function buildPickers(){
-    ['emojiPicker','emojiPickerTC'].forEach(id=>{
-      const ep = document.getElementById(id);
-      if(!ep) return;
+  // ---------- Selector de ícono y color ----------
+  // Va plegado en un solo renglón (vista previa + "Elegir ícono y color"); al tocarlo se
+  // despliega con los íconos por categoría y la paleta de colores. Sirve para cuentas ('')
+  // y para tarjetas ('TC').
+  const grupoEmoji = { '':0, TC:0 };
+  function grupoDe(e){ const i = EMOJI_GRUPOS.findIndex(g=>g.e.includes(e)); return i < 0 ? 0 : i; }
+  function buildPickers(opts){
+    ['', 'TC'].forEach(suf=>{
+      const panel = document.getElementById('aparienciaPanel'+suf);
+      const btn = document.getElementById('aparienciaBtn'+suf);
+      if(!panel || !btn) return;
+      if(opts && opts.reiniciar){
+        panel.hidden = true; btn.setAttribute('aria-expanded', 'false');
+        grupoEmoji[suf] = grupoDe(selectedEmoji);
+      }
+      // Vista previa
+      const prev = document.getElementById('aparienciaPrev'+suf);
+      prev.textContent = selectedEmoji || '';
+      prev.classList.toggle('vacia', !selectedEmoji && !selectedColor);
+      prev.style.background = selectedColor ? selectedColor + '30' : '';
+      prev.style.borderColor = selectedColor || '';
+      document.getElementById('aparienciaTxt'+suf).textContent =
+        (selectedEmoji || selectedColor) ? 'Cambiar ícono y color' : 'Elegir ícono y color';
+      // Categorías
+      const tabs = document.getElementById('emojiTabs'+suf);
+      tabs.innerHTML = '';
+      EMOJI_GRUPOS.forEach((g, i)=>{
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'emoji-tab' + (grupoEmoji[suf] === i ? ' sel' : '');
+        b.textContent = g.n;
+        b.onclick = ()=>{ grupoEmoji[suf] = i; buildPickers(); };
+        tabs.appendChild(b);
+      });
+      // Íconos de la categoría elegida
+      const ep = document.getElementById('emojiPicker'+suf);
       ep.innerHTML = '';
-      EMOJIS.forEach(e=>{
-        const b = document.createElement('div');
+      EMOJI_GRUPOS[grupoEmoji[suf]].e.forEach(e=>{
+        const b = document.createElement('button');
+        b.type = 'button';
         b.className = 'emoji-opt' + (selectedEmoji===e ? ' sel':'');
         b.textContent = e;
         b.onclick = ()=>{ selectedEmoji = (selectedEmoji===e ? '' : e); buildPickers(); };
         ep.appendChild(b);
       });
-    });
-    ['colorPicker','colorPickerTC'].forEach(id=>{
-      const cp = document.getElementById(id);
-      if(!cp) return;
+      // Colores
+      const cp = document.getElementById('colorPicker'+suf);
       cp.innerHTML = '';
       COLORS.forEach(col=>{
-        const b = document.createElement('div');
+        const b = document.createElement('button');
+        b.type = 'button';
         b.className = 'color-opt' + (selectedColor===col ? ' sel':'');
         b.style.background = col;
+        b.setAttribute('aria-label', 'Color ' + col);
         b.onclick = ()=>{ selectedColor = (selectedColor===col ? '' : col); buildPickers(); };
         cp.appendChild(b);
       });
     });
   }
+  ['', 'TC'].forEach(suf=>{
+    const btn = document.getElementById('aparienciaBtn'+suf);
+    const panel = document.getElementById('aparienciaPanel'+suf);
+    if(btn && panel){
+      btn.onclick = ()=>{
+        panel.hidden = !panel.hidden;
+        btn.setAttribute('aria-expanded', String(!panel.hidden));
+      };
+    }
+    const quitar = document.getElementById('aparienciaQuitar'+suf);
+    if(quitar) quitar.onclick = ()=>{ selectedEmoji = ''; selectedColor = ''; buildPickers(); };
+  });
 
   // ---------- Cuentas: crear / editar ----------
   function resetCuentaForm(){
@@ -2490,7 +2550,7 @@ showToast(r.mensaje);
     setSwitch('swProgramar', false);
     document.getElementById('fieldEA').style.display = 'none';
     document.getElementById('automaticosSection').style.display = 'none';
-    buildPickers();
+    buildPickers({ reiniciar: true });
     renderAutomaticosList();
   }
   function setSwitch(id, on){ document.getElementById(id).classList.toggle('on', on); }
@@ -2601,7 +2661,7 @@ showToast(r.mensaje);
     setSwitch('swProgramar', hayAuto);
     document.getElementById('automaticosSection').style.display = hayAuto ? 'block' : 'none';
     renderAutomaticosList();
-    buildPickers();
+    buildPickers({ reiniciar: true });
     toggleOverlay('overlayCuenta', true);
   }
   document.getElementById('cancelCuenta').onclick = ()=>toggleOverlay('overlayCuenta', false);
@@ -2705,7 +2765,7 @@ showToast(r.mensaje);
     document.getElementById('inTarjetaCupo').value = '';
     selectedEmoji = ''; selectedColor = '';
     setSwitch('swIncluirTC', true);
-    buildPickers();
+    buildPickers({ reiniciar: true });
     toggleOverlay('overlayTarjeta', true);
   }
   function openEditTarjeta(id){
@@ -2718,7 +2778,7 @@ showToast(r.mensaje);
     document.getElementById('inTarjetaNombre').value = t.nombre;
     selectedEmoji = t.emoji || ''; selectedColor = t.color || '';
     setSwitch('swIncluirTC', t.incluirTotal);
-    buildPickers();
+    buildPickers({ reiniciar: true });
     toggleOverlay('overlayTarjeta', true);
   }
   document.getElementById('cancelTarjeta').onclick = ()=>toggleOverlay('overlayTarjeta', false);
@@ -4182,7 +4242,7 @@ showToast(r.mensaje);
   accrueInterest();
   const huboAutomaticos = processAutomaticos();
   const huboCuotas = processPlanesCuotas();
-  buildPickers();
+  buildPickers({ reiniciar: true });
   render();
   updatePagerVisibility();
 
