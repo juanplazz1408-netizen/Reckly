@@ -281,21 +281,21 @@ Controles:
 - **Rotación / revocación**: "Desactivar atajo" en la pantalla del Atajo borra la URL y la clave; la siguiente configuración genera una clave nueva. Para invalidar la clave vieja hay que pegar el código nuevo y volver a implementar (o archivar la implementación en Apps Script › Implementar › Administrar implementaciones).
 - Si la clave se filtra, alguien podría **agregar** movimientos falsos a la bandeja y **leer** los que aún no se importaron (nunca el resto de la hoja). Respuesta: desactivar, generar clave nueva y volver a implementar.
 
-### 9.6 Intereses de cada noche (bandeja versión 6, opcional)
+### 9.6 Intereses de cada noche (incluidos en la bandeja desde la versión 7)
 
 - **Qué hace**: un activador diario de Apps Script (entre las 0:00 y la 1:00 en la zona horaria del teléfono) suma el interés del día a las cuentas con rendimiento y agrega una fila en la pestaña **Saldos**. También actualiza el saldo total de **Resumen**. Funciona aunque Reckly esté cerrada. Usa la misma fórmula y el mismo redondeo de la app: interés compuesto diario `(1 + EA)^(1/365) − 1`, redondeado a centavos cada día.
-- **Es opcional y está apagado por defecto** (Ajustes › 🌙 Intereses de cada noche). Sin activarlo, el código de la bandeja **no menciona** `SpreadsheetApp` ni `ScriptApp`. Apps Script detecta los permisos leyendo el código, así que la bandeja sigue sin pedir ningún permiso.
-- **Permisos al activarlo** (`oauthScopes` explícitos en el manifiesto, nada más):
+- **Es automático**: no hay una opción aparte en Ajustes. Toda bandeja v7 incluye la parte nocturna, y Reckly envía su estado en cuanto la bandeja responde con Google Drive conectado. Quien no active la bandeja (⚡ Botones rápidos) no la tiene: entonces los intereses se suman solo al abrir Reckly.
+- **Permisos de la bandeja** (`oauthScopes` explícitos en el manifiesto, nada más):
   - `https://www.googleapis.com/auth/spreadsheets`: escribir en la hoja de Reckly. Es un permiso amplio porque Apps Script no puede usar `drive.file` sobre un archivo creado por otra app. El código solo abre la hoja cuyo id envió Reckly.
   - `https://www.googleapis.com/auth/script.scriptapp`: crear o quitar su propio activador.
-  - El usuario autoriza abriendo la URL de la bandeja una vez. Mientras no autorice, Google no ejecuta la bandeja y los botones rápidos tampoco funcionan. La pantalla lo advierte.
+  - El usuario autoriza una vez con el botón "🔑 Autorizar en Google" del paso 1 de ⚡ (abre la URL de la bandeja). Mientras no autorice, Google no ejecuta la bandeja y los botones rápidos tampoco funcionan: Reckly guarda `bandejaPorAutorizar`, lo muestra en ⚡ y en Ajustes, y lo recuerda con un aviso.
 - **Datos que Reckly envía** (acción `guardarRend`, con la clave): id de la hoja, zona horaria, día, y por cuenta su nombre, columna en Saldos, saldo actual, si suma al total y su tasa E.A.
   - Se guardan en las Propiedades del script del proyecto **del propio usuario**.
   - Se envían solo cuando cambian (hash) y siempre con los intereses del día ya sumados.
   - Todo se valida en el script: formato del id y la zona, columnas entre 0 y 1024, saldos ≤ 1e12, tasas de 0 a 100, máximo 200 cuentas y 9 KB.
 - **`leer` no revela saldos**: solo informa si la parte nocturna está activa y el resumen de la última noche (día, interés total, error).
 - **Consistencia con la app**: Reckly sigue siendo la fuente de verdad. Al abrirla calcula los mismos intereses con sus datos, agrega su propia fila en Saldos y vuelve a enviar su estado, que reemplaza el de la bandeja.
-- **Desactivar** (`apagarRend`) marca el estado como inactivo y borra el activador. Las versiones sin la parte nocturna incluyen un `rendimientoDiario()` vacío, por si quedara un activador huérfano.
+- **Desactivar los botones rápidos** llama antes a `apagarRend`, que marca el estado como inactivo y borra el activador. Después Reckly olvida la URL y la clave.
 - **Riesgo aceptado**: con la clave, alguien podría reemplazar el estado y hacer que la bandeja escriba saldos falsos en **Saldos**. No podría tocar los datos de la app, y la siguiente apertura de Reckly los corrige. Respuesta: la misma que ante una filtración de la clave.
 
 ## 10. Logging y monitoreo

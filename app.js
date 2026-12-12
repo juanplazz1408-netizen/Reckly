@@ -636,7 +636,7 @@
   // "__proto__"/"constructor"/"prototype" ni claves desconocidas — evita
   // contaminación del prototipo si algún día esta clave se escribe desde
   // fuera del propio código (defensa en profundidad).
-  const SETTINGS_ALLOWED_KEYS = ['rendNocturno','rendHash','clientId','sheetId','ocultar','ocultarTC','ocultarGraficas','ocultarGraficasTC','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen','atajoScriptId','atajoDeploymentId'];
+  const SETTINGS_ALLOWED_KEYS = ['bandejaPorAutorizar','rendHash','clientId','sheetId','ocultar','ocultarTC','ocultarGraficas','ocultarGraficasTC','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen','atajoScriptId','atajoDeploymentId'];
   const SHEET_ID_RE = /^[A-Za-z0-9_-]{20,100}$/;
   function safeMergeSettings(target, parsed){
     if(!parsed || typeof parsed !== 'object') return target;
@@ -664,7 +664,7 @@
     target.atajoDeploymentId = /^[A-Za-z0-9_-]{20,200}$/.test(target.atajoDeploymentId || '') ? target.atajoDeploymentId : '';
     target.atajoClave = /^[a-f0-9]{48}$/.test(target.atajoClave || '') ? target.atajoClave : '';
     target.atajoCuentasHash = /^[a-z0-9]{1,16}$/.test(target.atajoCuentasHash || '') ? target.atajoCuentasHash : '';
-    target.rendNocturno = !!target.rendNocturno;
+    target.bandejaPorAutorizar = !!target.bandejaPorAutorizar;
     target.rendHash = /^[a-z0-9]{1,16}$/.test(target.rendHash || '') ? target.rendHash : '';
     const columnMap = {};
     if(target.columnMap && typeof target.columnMap === 'object' && !Array.isArray(target.columnMap)){
@@ -1671,9 +1671,10 @@
 
   // ---------- Ajustes ----------
   document.getElementById('btnSettings').onclick = ()=>{
-    document.getElementById('atajoSettingsEstado').textContent = atajoConfigurado() ? 'Activo' : 'Configurar';
+    document.getElementById('atajoSettingsEstado').textContent = !atajoConfigurado() ? 'Configurar'
+      : settings.bandejaPorAutorizar ? 'Falta autorizar'
+      : (bandejaVersionVista && bandejaVersionVista < BANDEJA_VERSION ? 'Actualizar' : 'Activo');
     document.getElementById('bloqueoSettingsEstado').textContent = leerLock() ? 'Activo' : 'Desactivado';
-    renderNocturnoPill();
     toggleOverlay('overlaySettings', true);
   };
   document.getElementById('cancelSettings').onclick = ()=>toggleOverlay('overlaySettings', false);
@@ -1924,8 +1925,10 @@
   const ATAJO_CLAVE_RE = /^[a-f0-9]{48}$/;
   const ATAJO_ID_RE = /^[A-Za-z0-9-]{8,60}$/;
   // Versión del código de la bandeja. Si la del usuario es más vieja, se le pide actualizarla.
-  const BANDEJA_VERSION = 6;
+  // v7: los intereses de cada noche van siempre incluidos (ya no es una opción aparte).
+  const BANDEJA_VERSION = 7;
   let avisoVersionBandeja = false;
+  let avisoAutorizarBandeja = false;
 
   function atajoConfigurado(){
     return ATAJO_URL_RE.test(settings.atajoUrl || '') && ATAJO_CLAVE_RE.test(settings.atajoClave || '');
@@ -1940,24 +1943,7 @@
     return settings.atajoClave;
   }
 
-  // Parte nocturna de la bandeja. Sin los intereses de cada noche, el código no menciona
-  // ningún servicio con permisos (Apps Script los detecta leyendo el código), así la
-  // bandeja sigue funcionando sin pedir autorización.
-  function codigoBandejaSinNocturno(){
-    return `
-function guardarRend_(p) {
-  return salida_({ ok: false, error: 'Tu bandeja no tiene activados los intereses de cada noche' });
-}
-function apagarRend_() {
-  const r = rend_();
-  if (r) { r.activo = false; props_().setProperty('rend', JSON.stringify(r)); }
-  return salida_({ ok: true });
-}
-// Por si quedó un activador de una versión anterior: no hace nada.
-function rendimientoDiario() {}
-function activadorDesdeEnlace_() {}
-`;
-  }
+  // Parte nocturna de la bandeja (intereses de cada medianoche). Va siempre incluida.
   function codigoBandejaNocturno(){
     return `
 const MAX_DIAS_REND = 400;     // días que se ponen al día como máximo en una ejecución
@@ -2094,18 +2080,16 @@ function escribirHoja_(r, pend) {
 
   // Código de la bandeja que el usuario pega en Extensiones › Apps Script de su hoja.
   function codigoBandeja(clave){
-    const nocturno = !!settings.rendNocturno;
     return `// Reckly · Bandeja de los botones rápidos (iPhone y Android)
 // Reckly la instala sola. Si la instalas a mano: pega este código en un proyecto de
 // Apps Script y usa Implementar > Nueva implementación > Aplicación web
 //   Ejecutar como: Yo   ·   Quién tiene acceso: Cualquier usuario
-${nocturno
-  ? '// Intereses de cada noche ACTIVADOS: usa permiso para editar la hoja de Reckly y\n// para ejecutarse sola una vez al día (activador de medianoche).'
-  : '// No usa ningún permiso de tu cuenta de Google: solo su propio almacenamiento.'}
+// También suma cada medianoche los intereses de tus cuentas con rendimiento en tu hoja
+// de Reckly: por eso usa permiso para editar esa hoja y para ejecutarse sola una vez al día.
 // La clave de abajo es secreta: no compartas este código ni la URL.
 const CLAVE = '${clave}';
 const VERSION = ${BANDEJA_VERSION};
-const NOCTURNO = ${nocturno};
+const NOCTURNO = true;
 const MAX_PENDIENTES = 500;
 const MAX_CUERPO = 65536;         // bytes máximos por petición
 const MAX_AGREGAR_MINUTO = 20;    // movimientos nuevos por minuto
@@ -2314,7 +2298,7 @@ function rend_() {
     return r && typeof r === 'object' && Array.isArray(r.cuentas) ? r : null;
   } catch (err) { return null; }
 }
-${nocturno ? codigoBandejaNocturno() : codigoBandejaSinNocturno()}
+${codigoBandejaNocturno()}
 function salida_(obj) {
   // Los atajos muestran "mensaje" en la notificación, también cuando hay un error.
   if (obj && obj.ok === false && !obj.mensaje) obj.mensaje = '❌ ' + obj.error;
@@ -2413,14 +2397,15 @@ function salida_(obj) {
       runtimeVersion: 'V8',
       exceptionLogging: 'STACKDRIVER',
       webapp: { access: 'ANYONE_ANONYMOUS', executeAs: 'USER_DEPLOYING' }
-    }, settings.rendNocturno ? {
+    }, {
       // Intereses de cada noche: editar la hoja de Reckly y ejecutarse sola a medianoche.
       oauthScopes: ['https://www.googleapis.com/auth/spreadsheets', 'https://www.googleapis.com/auth/script.scriptapp']
-    } : {}), null, 2);
+    }), null, 2);
   }
 
-  async function instalarBandeja(token, avance, opciones){
-    const sinPrueba = !!(opciones && opciones.sinPrueba);
+  // Devuelve { url, autorizar }: autorizar = true si Google pide al usuario aprobar los
+  // permisos de la bandeja (pasa la primera vez); hasta entonces la bandeja no responde.
+  async function instalarBandeja(token, avance){
     const clave = asegurarClaveAtajo();
     // 1) Proyecto (se reutiliza si ya existe: así la URL no cambia al actualizar).
     let scriptId = settings.atajoScriptId;
@@ -2461,26 +2446,48 @@ function salida_(obj) {
     const url = web ? String(web.webApp.url) : '';
     if(!ATAJO_URL_RE.test(url)) throw new Error('Google no devolvió la dirección de la bandeja');
     settings.atajoDeploymentId = String(dep.deploymentId || '');
-    // Con permisos nuevos la bandeja no responde hasta que el usuario la autoriza:
-    // ese paso lo guía la pantalla de los intereses de cada noche.
-    if(sinPrueba){ settings.atajoUrl = url; saveSettingsLS(); return url; }
-    // 5) Prueba real: Google puede tardar unos segundos en activar la publicación.
+    settings.atajoUrl = url;
+    settings.rendHash = '';
+    // 5) Prueba real. Si los permisos ya estaban aprobados responde enseguida; si no,
+    // Google no la deja responder hasta que el usuario la autoriza (un toque más).
     avance('Comprobando que responde…');
-    let ultimoError = null;
-    for(let i = 0; i < 4; i++){
+    for(let i = 0; i < 2; i++){
       try{
-        await llamarBandeja({ accion: 'leer' }, url);
-        settings.atajoUrl = url; saveSettingsLS();
-        return url;
-      }catch(e){ ultimoError = e; await new Promise(r=>setTimeout(r, 2500)); }
+        const j = await llamarBandeja({ accion: 'leer' }, url);
+        if(j && j.nocturno){
+          settings.bandejaPorAutorizar = false; saveSettingsLS();
+          return { url, autorizar: false };
+        }
+      }catch(e){}
+      await new Promise(r=>setTimeout(r, 2000));
     }
-    settings.atajoUrl = url; saveSettingsLS();
-    const err = new Error('La bandeja se publicó, pero todavía no responde: ' + errorTexto(ultimoError));
-    err.necesitaAutorizar = true;
-    throw err;
+    settings.bandejaPorAutorizar = true; saveSettingsLS();
+    return { url, autorizar: true };
+  }
+
+  // Abre la bandeja en el navegador: Google muestra la pantalla de permisos y, al
+  // aceptar, la bandeja crea su activador de medianoche. Al volver, Reckly comprueba sola.
+  function abrirAutorizacionBandeja(){
+    if(!ATAJO_URL_RE.test(settings.atajoUrl || '')) return;
+    window.open(settings.atajoUrl, '_blank', 'noopener');
+    document.getElementById('atajoAutoEstado').textContent = 'Elige tu cuenta y toca "Permitir". Si sale "Google no verificó esta app", toca "Configuración avanzada" › "Ir a Reckly" (es normal: la bandeja es tuya). Luego vuelve a Reckly.';
+  }
+  // ¿Ya está autorizada? Si responde, se quita el aviso y se envían los saldos de hoy.
+  async function comprobarAutorizacionBandeja(){
+    if(!atajoConfigurado()) return false;
+    try{
+      const j = await llamarBandeja({accion:'leer'});
+      bandejaVersionVista = Number(j.version) || 1;
+      leerEstadoNocturno(j);
+      if(settings.bandejaPorAutorizar){ settings.bandejaPorAutorizar = false; saveSettingsLS(); }
+      sincronizarCuentasBandeja(true).then(()=>sincronizarRendBandeja(true));
+      return true;
+    }catch(e){ return false; }
   }
 
   document.getElementById('btnAtajoAuto').onclick = ()=>{
+    // Bandeja publicada pero sin autorizar: el botón es "Autorizar en Google".
+    if(settings.bandejaPorAutorizar && atajoConfigurado()){ abrirAutorizacionBandeja(); return; }
     // El permiso se pide dentro del toque (si no, el navegador bloquea la ventana de Google).
     const tokenP = pedirTokenScript();
     const btn = document.getElementById('btnAtajoAuto');
@@ -2490,7 +2497,13 @@ function salida_(obj) {
     ayuda.style.display = 'none';
     estado.textContent = 'Esperando el permiso de Google…';
     tokenP.then(token=> instalarBandeja(token, txt=>{ estado.textContent = txt; }))
-      .then(()=>{
+      .then(res=>{
+        if(res && res.autorizar){
+          logSecurityEvent('atajo_configurado', 'Bandeja publicada, falta autorizar');
+          renderAtajoEstado();
+          estado.textContent = 'Falta un último paso: toca "🔑 Autorizar en Google".';
+          return;
+        }
         estado.textContent = '✅ Bandeja creada y funcionando.';
         logSecurityEvent('atajo_configurado', 'Bandeja instalada automáticamente');
         renderAtajoEstado();
@@ -2505,10 +2518,8 @@ function salida_(obj) {
         ayuda.style.display = 'block';
         // Si falta activar la API, se abre sola la ayuda con los dos botones.
         if(x.tipo === 'usuario' || x.tipo === 'cloud') document.getElementById('detallesApi').open = true;
-        document.getElementById('atajoAutoAyudaTexto').textContent = e && e.necesitaAutorizar
-          ? 'La bandeja se publicó, pero Google aún no la deja responder. Toca "Abrir mi bandeja", acepta si Google te lo pide, vuelve aquí y toca "Crear mi bandeja" otra vez.'
-          : x.texto;
-        document.getElementById('btnAbrirBandeja').style.display = (e && e.necesitaAutorizar && settings.atajoUrl) ? 'flex' : 'none';
+        document.getElementById('atajoAutoAyudaTexto').textContent = x.texto;
+        document.getElementById('btnAbrirBandeja').style.display = 'none';
         logSecurityEvent('atajo_bandeja_error', 'Instalación: ' + errorTexto(e));
       })
       .finally(()=>{ btn.disabled = false; });
@@ -2533,8 +2544,9 @@ function salida_(obj) {
       bandejaVersionVista = Number(j.version) || 1;
       if(bandejaVersionVista < BANDEJA_VERSION && !avisoVersionBandeja){
         avisoVersionBandeja = true;
-        setTimeout(()=>showToast('⚡ Hay una versión nueva de tu bandeja: Ajustes › ⚡ › "Actualizar mi bandeja" (un toque)'), 2600);
+        setTimeout(()=>showToast('⚡ Actualiza tu bandeja para que los intereses se sumen solos cada noche: Ajustes › ⚡ › "Actualizar mi bandeja"'), 2600);
       }
+      if(settings.bandejaPorAutorizar){ settings.bandejaPorAutorizar = false; saveSettingsLS(); }
       leerEstadoNocturno(j);
       if(bandejaVersionVista >= 3) sincronizarCuentasBandeja(false).then(()=>sincronizarRendBandeja(false));
       const lista = Array.isArray(j.movimientos) ? j.movimientos.slice(0, 500) : [];
@@ -2588,6 +2600,11 @@ function salida_(obj) {
       return { nuevos: nuevos.length, sinCuenta: [...sinCuenta] };
     }catch(e){
       logSecurityEvent('atajo_bandeja_error', errorTexto(e));
+      // Publicada pero sin autorizar: se recuerda una vez por sesión dónde terminarla.
+      if(settings.bandejaPorAutorizar && !avisoAutorizarBandeja){
+        avisoAutorizarBandeja = true;
+        setTimeout(()=>showToast('⚡ Falta autorizar tu bandeja: Ajustes › ⚡ › "Autorizar en Google"'), 2600);
+      }
       if(!o.silencioso) throw e;
       return null;
     }finally{
@@ -2597,7 +2614,21 @@ function salida_(obj) {
 
   // Al volver a Reckly (por ejemplo después de usar el atajo) se revisa la bandeja.
   document.addEventListener('visibilitychange', ()=>{
-    if(document.visibilityState === 'visible') importarBandeja({silencioso:true});
+    if(document.visibilityState !== 'visible') return;
+    // De vuelta de autorizar la bandeja en Google: se comprueba sola.
+    if(settings.bandejaPorAutorizar && document.getElementById('overlayAtajo').classList.contains('show')){
+      const estado = document.getElementById('atajoAutoEstado');
+      estado.textContent = 'Comprobando…';
+      setTimeout(()=>comprobarAutorizacionBandeja().then(ok=>{
+        renderAtajoEstado();
+        document.getElementById('atajoAutoEstado').textContent = ok
+          ? '✅ Bandeja autorizada y funcionando.'
+          : 'Tu bandeja todavía no responde. Si ya autorizaste, espera unos segundos y toca "Autorizar en Google" otra vez.';
+        if(ok) showToast('✅ Bandeja lista');
+      }), 1200);
+      return;
+    }
+    importarBandeja({silencioso:true});
   });
 
   // ---------- Cuentas compartidas con los atajos ----------
@@ -2638,14 +2669,13 @@ function salida_(obj) {
   // hoja (Saldos y Resumen), aunque Reckly esté cerrada. Para eso Reckly le envía el
   // saldo, la tasa y la columna de cada cuenta cada vez que cambian. Al abrir Reckly, la
   // app hace el mismo cálculo (misma fórmula y redondeo) y vuelve a enviar su estado.
+  // Es automático: no hay nada que activar aparte de la bandeja de ⚡ Botones rápidos.
   const TZ_RE = /^[A-Za-z][A-Za-z0-9_+\/-]{1,59}$/;
   let bandejaNocturnoVista = false;  // el código instalado incluye la parte nocturna
   let bandejaRendInfo = null;        // { activo, ultimo:{dia, interes, error} }
-  let nocturnoAutorizado = null;     // null: sin comprobar · true/false
   function leerEstadoNocturno(j){
     bandejaNocturnoVista = !!(j && j.nocturno);
     bandejaRendInfo = j && j.rend && typeof j.rend === 'object' ? j.rend : null;
-    if(bandejaNocturnoVista) nocturnoAutorizado = true;
   }
   function zonaHoraria(){
     let tz = '';
@@ -2653,7 +2683,7 @@ function salida_(obj) {
     return TZ_RE.test(tz) ? tz : 'America/Bogota';
   }
   function nocturnoListo(){
-    return !!settings.rendNocturno && atajoConfigurado() && bandejaNocturnoVista && bandejaVersionVista >= 6
+    return atajoConfigurado() && bandejaNocturnoVista && bandejaVersionVista >= 6
       && !!settings.syncActivo && SHEET_ID_RE.test(settings.sheetId || '');
   }
   function estadoRend(){
@@ -2685,119 +2715,18 @@ function salida_(obj) {
       return false;
     }
   }
-  function renderNocturnoPill(){
-    const pill = document.getElementById('nocturnoPill');
-    if(!pill) return;
-    pill.textContent = !settings.rendNocturno ? 'Apagado' : (nocturnoAutorizado === false ? 'Falta autorizar' : 'Activo');
-  }
   function fechaCorta(dia){
     const x = String(dia || '').split('-').map(Number);
     return x.length === 3 ? new Date(x[0], x[1] - 1, x[2]).toLocaleDateString('es-CO', { day: 'numeric', month: 'short' }) : '';
   }
-  function renderNocturno(){
-    const est = document.getElementById('nocturnoEstado');
-    const drive = !!settings.syncActivo && SHEET_ID_RE.test(settings.sheetId || '');
-    const activo = !!settings.rendNocturno;
-    const falta = activo && nocturnoAutorizado === false;
-    const btnAct = document.getElementById('btnNocturnoActivar');
-    btnAct.style.display = activo ? 'none' : 'flex';
-    btnAct.disabled = !drive;
-    document.getElementById('btnNocturnoAutorizar').style.display = falta ? 'flex' : 'none';
-    document.getElementById('btnNocturnoDesactivar').style.display = activo ? 'flex' : 'none';
-    document.getElementById('nocturnoPasos').style.display = activo && !falta ? 'none' : '';
-    let texto, on = false;
-    if(!drive) texto = 'Primero conecta Google Drive (botón "Conectar" en la pantalla principal).';
-    else if(!activo) texto = 'Apagado. Reckly suma los intereses solo cuando la abres.';
-    else if(falta) texto = '⚠️ Falta autorizar tu bandeja. Mientras tanto, tus botones rápidos tampoco funcionan.';
-    else if(nocturnoAutorizado === null) texto = 'Comprobando tu bandeja…';
-    else {
-      on = true;
-      const u = bandejaRendInfo && bandejaRendInfo.ultimo;
-      if(u && u.error) texto = '⚠️ La última noche (' + fechaCorta(u.dia) + ') no se pudo escribir en la hoja: ' + cleanText(String(u.error), 160);
-      else if(u && u.dia) texto = '✅ Activo. Última actualización: ' + fechaCorta(u.dia) + (u.interes > 0 ? ' (+' + fmt(u.interes) + ' en intereses)' : '') + '.';
-      else texto = '✅ Activo. La primera actualización será esta medianoche.';
-      if(!data.cuentas.some(c=>c.rendimiento)) texto += ' Aún no tienes cuentas con rendimiento.';
-    }
-    est.className = 'atajo-estado' + (on ? ' on' : '');
-    est.textContent = texto;
-    renderNocturnoPill();
+  // Línea de estado de los intereses de cada noche en ⚡ Botones rápidos ('' = nada que decir).
+  function textoNocturno(){
+    if(!nocturnoListo() || !data.cuentas.some(c=>c.rendimiento)) return '';
+    const u = bandejaRendInfo && bandejaRendInfo.ultimo;
+    if(u && u.error) return '⚠️ La noche del ' + fechaCorta(u.dia) + ' no se pudieron sumar los intereses en tu hoja: ' + cleanText(String(u.error), 160);
+    if(u && u.dia) return '🌙 Intereses en tu hoja al día: ' + fechaCorta(u.dia) + (u.interes > 0 ? ' (+' + fmt(u.interes) + ')' : '') + '.';
+    return '🌙 Cada medianoche se sumarán los intereses de tus cuentas en tu hoja.';
   }
-  // Pregunta a la bandeja si ya responde con la parte nocturna (si no, falta autorizar).
-  async function comprobarNocturno(){
-    if(!settings.rendNocturno || !atajoConfigurado()){ renderNocturno(); return; }
-    try{
-      const j = await llamarBandeja({accion:'leer'});
-      bandejaVersionVista = Number(j.version) || 1;
-      leerEstadoNocturno(j);
-      nocturnoAutorizado = !!j.nocturno;
-      if(nocturnoAutorizado) await sincronizarRendBandeja(true);
-    }catch(e){
-      nocturnoAutorizado = false;
-    }
-    renderNocturno();
-  }
-  document.getElementById('openNocturno').onclick = ()=>{
-    toggleOverlay('overlaySettings', false);
-    document.getElementById('nocturnoProgreso').textContent = '';
-    renderNocturno();
-    toggleOverlay('overlayNocturno', true);
-    comprobarNocturno();
-  };
-  document.getElementById('closeNocturno').onclick = ()=>toggleOverlay('overlayNocturno', false);
-  document.getElementById('btnNocturnoActivar').onclick = ()=>{
-    if(!settings.syncActivo || !SHEET_ID_RE.test(settings.sheetId || '')){ showToast('Primero conecta Google Drive'); return; }
-    // El permiso se pide dentro del toque (si no, el navegador bloquea la ventana de Google).
-    const tokenP = pedirTokenScript();
-    const btn = document.getElementById('btnNocturnoActivar');
-    const prog = document.getElementById('nocturnoProgreso');
-    btn.disabled = true;
-    prog.textContent = 'Esperando el permiso de Google…';
-    tokenP.then(token=>{
-      settings.rendNocturno = true; // el código y los permisos de la bandeja dependen de esto
-      settings.rendHash = '';
-      return instalarBandeja(token, txt=>{ prog.textContent = txt; }, { sinPrueba: true });
-    }).then(()=>{
-      saveSettingsLS();
-      nocturnoAutorizado = false;
-      prog.textContent = 'Falta un paso: toca "Autorizar en Google".';
-      logSecurityEvent('atajo_configurado', 'Intereses de cada noche: bandeja actualizada, falta autorizar');
-      renderAtajoEstado();
-      renderNocturno();
-    }).catch(e=>{
-      settings.rendNocturno = false;
-      saveSettingsLS();
-      prog.textContent = explicarErrorInstalacion(e).texto;
-      logSecurityEvent('atajo_bandeja_error', 'Intereses de cada noche: ' + errorTexto(e));
-      renderNocturno();
-    }).finally(()=>{ btn.disabled = false; });
-  };
-  document.getElementById('btnNocturnoAutorizar').onclick = ()=>{
-    if(!ATAJO_URL_RE.test(settings.atajoUrl || '')) return;
-    window.open(settings.atajoUrl, '_blank', 'noopener');
-    document.getElementById('nocturnoProgreso').textContent = 'Cuando termines en Google, vuelve a Reckly: se comprueba sola.';
-  };
-  // Al volver de autorizar, se comprueba sola.
-  document.addEventListener('visibilitychange', ()=>{
-    if(document.visibilityState === 'visible' && document.getElementById('overlayNocturno').classList.contains('show') && settings.rendNocturno && nocturnoAutorizado === false){
-      document.getElementById('nocturnoProgreso').textContent = 'Comprobando…';
-      setTimeout(()=>comprobarNocturno().then(()=>{
-        document.getElementById('nocturnoProgreso').textContent = nocturnoAutorizado ? '✅ Listo: tu hoja se actualizará cada medianoche.' : 'Tu bandeja todavía no responde. Si ya autorizaste, espera unos segundos y toca "Autorizar en Google" otra vez.';
-      }), 1200);
-    }
-  });
-  document.getElementById('btnNocturnoDesactivar').onclick = async ()=>{
-    if(!confirm('¿Desactivar los intereses de cada noche?\n\nTu hoja solo se actualizará cuando abras Reckly. Los botones rápidos siguen funcionando.')) return;
-    try{ if(atajoConfigurado()) await llamarBandeja({accion:'apagarRend'}); }
-    catch(e){ logSecurityEvent('atajo_bandeja_error', 'apagarRend: ' + errorTexto(e)); }
-    settings.rendNocturno = false;
-    settings.rendHash = '';
-    saveSettingsLS();
-    if(bandejaRendInfo) bandejaRendInfo.activo = false;
-    document.getElementById('nocturnoProgreso').textContent = '';
-    renderNocturno();
-    showToast('Intereses de cada noche desactivados');
-  };
-
   // ---------- Android: botón automático con HTTP Shortcuts ----------
   // Android no deja que una app web cree un mosaico de Ajustes rápidos ni un widget.
   // HTTP Shortcuts (gratis, código abierto, MIT) sí, y permite importar un atajo desde
@@ -2935,19 +2864,27 @@ showToast(r.mensaje);
   function renderAtajoEstado(){
     const est = document.getElementById('atajoEstado');
     const conectado = atajoConfigurado();
-    est.className = 'atajo-estado' + (conectado ? ' on' : '');
-    est.textContent = conectado
-      ? '✅ Bandeja lista. Reckly la revisa cada vez que la abres.'
-      : 'Empieza por el paso 1. Después solo te faltan los pasos 2 y 3.';
+    const porAutorizar = conectado && !!settings.bandejaPorAutorizar;
+    const listo = conectado && !porAutorizar;
+    est.className = 'atajo-estado' + (listo ? ' on' : '');
+    const noche = listo ? textoNocturno() : '';
+    est.textContent = porAutorizar
+      ? '⚠️ Falta autorizar tu bandeja en Google (paso 1). Mientras tanto, los botones rápidos no funcionan.'
+      : conectado
+        ? '✅ Bandeja lista. Reckly la revisa cada vez que la abres.' + (noche ? '\n' + noche : '')
+        : 'Empieza por el paso 1. Después solo te faltan los pasos 2 y 3.';
+    est.style.whiteSpace = 'pre-line';
     const btnAuto = document.getElementById('btnAtajoAuto');
-    const desactualizada = conectado && bandejaVersionVista && bandejaVersionVista < BANDEJA_VERSION;
-    btnAuto.textContent = !conectado ? '⚡ Activar mi bandeja' : (desactualizada ? '🔄 Actualizar mi bandeja' : '✓ Bandeja activa · reinstalar');
-    btnAuto.className = 'btn btn-ancho ' + (!conectado || desactualizada ? 'primary' : 'ghost');
+    const desactualizada = listo && bandejaVersionVista && bandejaVersionVista < BANDEJA_VERSION;
+    btnAuto.textContent = !conectado ? '⚡ Activar mi bandeja'
+      : porAutorizar ? '🔑 Autorizar en Google'
+      : (desactualizada ? '🔄 Actualizar mi bandeja' : '✓ Bandeja activa · reinstalar');
+    btnAuto.className = 'btn btn-ancho ' + (!listo || desactualizada ? 'primary' : 'ghost');
     // Con la bandeja ya activa, el paso 1 se compacta para que lo primero que se vea sea el paso 2.
-    document.getElementById('paso1').classList.toggle('compacto', conectado && !desactualizada);
+    document.getElementById('paso1').classList.toggle('compacto', listo && !desactualizada);
     const num1 = document.getElementById('paso1Num');
-    num1.textContent = conectado ? '✓' : '1';
-    num1.classList.toggle('hecho', conectado);
+    num1.textContent = listo ? '✓' : '1';
+    num1.classList.toggle('hecho', listo);
     document.getElementById('atajoAutoEstado').textContent = '';
     document.getElementById('atajoAutoAyuda').style.display = 'none';
     document.getElementById('inAtajoUrl').value = settings.atajoUrl || '';
@@ -3022,15 +2959,19 @@ showToast(r.mensaje);
     if(!atajoConfigurado()){ showToast('Primero activa tu bandeja (paso 1)'); return; }
     window.open(enlaceRapido(), '_blank', 'noopener');
   };
-  document.getElementById('btnAtajoDesactivar').onclick = ()=>{
-    if(!confirm('¿Desactivar los botones rápidos?\n\nReckly dejará de leer la bandeja y se generará una clave nueva: tendrías que volver a pegar el código en Apps Script y volver a crear tus atajos (iPhone y Android).')) return;
+  document.getElementById('btnAtajoDesactivar').onclick = async ()=>{
+    if(!confirm('¿Desactivar los botones rápidos?\n\nReckly dejará de leer la bandeja, los intereses ya no se sumarán solos en tu hoja cada noche y se generará una clave nueva: tendrías que volver a activar la bandeja y volver a crear tus atajos (iPhone y Android).')) return;
+    // Se apaga el activador de medianoche (si la bandeja responde) antes de olvidar la clave.
+    try{ if(atajoConfigurado() && !settings.bandejaPorAutorizar) await llamarBandeja({accion:'apagarRend'}); }
+    catch(e){ logSecurityEvent('atajo_bandeja_error', 'apagarRend: ' + errorTexto(e)); }
     settings.atajoUrl = '';
     settings.atajoClave = '';
     settings.atajoCuentasHash = '';
-    settings.rendNocturno = false; settings.rendHash = '';
+    settings.rendHash = '';
+    settings.bandejaPorAutorizar = false;
+    bandejaNocturnoVista = false; bandejaRendInfo = null;
     saveSettingsLS();
     renderAtajoEstado();
-    renderNocturnoPill();
     logSecurityEvent('atajo_desactivado', 'Bandeja del atajo desactivada por el usuario');
     showToast('Atajo desactivado');
   };

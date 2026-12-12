@@ -508,10 +508,6 @@
       <span>⚡ Botones rápidos y widgets<small>Centro de Control, widgets y Ajustes rápidos · iPhone y Android</small></span>
       <span class="atajo-pill" id="atajoSettingsEstado">Configurar</span>
     </button>
-    <button class="guide-link atajo-link" id="openNocturno">
-      <span>🌙 Intereses de cada noche<small>Tu hoja de Google se actualiza a medianoche aunque no abras Reckly</small></span>
-      <span class="atajo-pill" id="nocturnoPill">Apagado</span>
-    </button>
     <button class="guide-link atajo-link" id="btnActualizarApp">
       <span>⬇️ Actualizar Reckly<small id="appBuildInfo">Busca la última versión y recarga · tus datos no se borran</small></span>
       <span class="atajo-pill" id="actualizacionPill">Al día</span>
@@ -521,31 +517,9 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div id="appBuild" data-build="2026-12-11-25" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-25</div>
+    <div id="appBuild" data-build="2026-12-11-26" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-26</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
-    </div>
-  </div>
-</div>
-
-<!-- Intereses de cada noche (activador de la bandeja) -->
-<div class="sheet-overlay" id="overlayNocturno">
-  <div class="sheet">
-    <h2>🌙 Intereses de cada noche</h2>
-    <div class="atajo-nota">Cada medianoche, tu bandeja de Google suma el interés del día a tus cuentas con rendimiento y lo anota en tu hoja (pestañas <b>Saldos</b> y <b>Resumen</b>), aunque no abras Reckly. Cuando abras Reckly, la app hace el mismo cálculo y queda igual.</div>
-    <div class="atajo-estado" id="nocturnoEstado"></div>
-    <ol class="mini-pasos" id="nocturnoPasos">
-      <li>Toca <b>Activar</b> y acepta el permiso de Google.</li>
-      <li>Toca <b>Autorizar en Google</b>, elige tu cuenta y toca <b>Permitir</b>. Si sale "Google no verificó esta app", toca <b>Configuración avanzada › Ir a Reckly</b>: es normal, la bandeja es tuya.</li>
-      <li>Vuelve a Reckly. Listo.</li>
-    </ol>
-    <button class="btn primary btn-ancho" id="btnNocturnoActivar">🌙 Activar</button>
-    <button class="btn primary btn-ancho" id="btnNocturnoAutorizar" style="display:none;">🔑 Autorizar en Google</button>
-    <div class="atajo-progreso" id="nocturnoProgreso" role="status"></div>
-    <div class="atajo-nota" style="font-size:11.5px; margin-top:10px;">Google pedirá permiso para que la bandeja edite tus hojas de cálculo y se ejecute sola una vez al día. La bandeja vive en tu cuenta y solo escribe en la hoja de Reckly. Necesitas Google Drive conectado.</div>
-    <button class="btn ghost btn-ancho" id="btnNocturnoDesactivar" style="display:none; margin-top:8px;">Desactivar</button>
-    <div class="sheet-actions" style="margin-top:14px;">
-      <button class="btn primary" id="closeNocturno">Listo</button>
     </div>
   </div>
 </div>
@@ -578,7 +552,7 @@
         <span class="paso-num" id="paso1Num">1</span>
         <div>
           <div class="paso-titulo">Activa tu bandeja</div>
-          <div class="paso-sub">Es donde llegan los movimientos del botón. Un solo toque.</div>
+          <div class="paso-sub">Es donde llegan los movimientos del botón. También suma cada medianoche los intereses de tus cuentas en tu hoja, aunque no abras Reckly.</div>
         </div>
       </div>
       <button class="btn primary btn-ancho" id="btnAtajoAuto">⚡ Activar mi bandeja</button>
@@ -1084,6 +1058,6 @@
 
 <!-- "?v=" con la versión: cuando hay una versión nueva, el navegador descarga el app.js nuevo
      en lugar de usar el guardado en caché. Debe coincidir con data-build de #appBuild. -->
-<script src="app.js?v=2026-12-11-25"></script>
+<script src="app.js?v=2026-12-11-26"></script>
 </body>
 </html>
