@@ -251,6 +251,36 @@
   .atajo-requisitos{margin-top:10px; font-size:11.5px;}
   .atajo-manual{margin-top:12px; border-top:1px dashed var(--line); padding-top:10px;}
   .atajo-manual summary{font-size:12.5px; font-weight:700; color:var(--ink-soft); cursor:pointer;}
+  /* Pantalla de botones rápidos: pasos con número que se vuelve ✓ al completarse. */
+  .paso{background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px; margin-bottom:12px;}
+  .paso-cab{display:flex; gap:11px; align-items:flex-start; margin-bottom:12px;}
+  .paso-num{width:28px; height:28px; border-radius:50%; background:var(--ink); color:#fff; font-size:13px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0;}
+  .paso-num.hecho{background:var(--mint-deep);}
+  .paso-titulo{font-size:15px; font-weight:800; color:var(--ink);}
+  .paso-sub{font-size:12.5px; color:var(--ink-soft); margin-top:2px; line-height:1.4;}
+  .btn-ancho{width:100%; display:flex; justify-content:center; align-items:center;}
+  .mini-pasos{font-size:13px; color:var(--ink-soft); line-height:1.55; padding-left:20px; margin:10px 0 6px;}
+  .mini-pasos li{margin-bottom:7px; padding-left:2px;}
+  .mini-pasos.grandes li{margin-bottom:10px;}
+  .mini-pasos b{color:var(--ink);}
+  .paso.compacto details, .paso.compacto .paso-sub{display:none;}
+  .paso.compacto .paso-cab{margin-bottom:8px; align-items:center;}
+  .ios-pasos{list-style:none; counter-reset:ip; padding:0; margin:14px 0 8px;}
+  .ios-pasos > li{counter-increment:ip; position:relative; padding:0 0 12px 34px; margin:0;}
+  .ios-pasos > li::before{content:counter(ip); position:absolute; left:0; top:0; width:24px; height:24px; border-radius:50%; background:var(--mint-soft); color:var(--mint-deep); font-size:12px; font-weight:800; display:flex; align-items:center; justify-content:center;}
+  .ios-pasos > li:not(:last-child)::after{content:""; position:absolute; left:11.5px; top:28px; bottom:4px; width:1px; background:var(--line);}
+  .ios-txt{font-size:13px; color:var(--ink-soft); line-height:1.5;}
+  .ios-txt b{color:var(--ink);}
+  .ios-accion{display:flex; align-items:center; gap:8px; margin-top:7px; background:#f2f2f7; border-radius:12px; padding:9px 11px; font-size:13px; font-weight:600; color:#1c1c1e; overflow:hidden;}
+  .ios-ico{width:24px; height:24px; border-radius:6px; display:flex; align-items:center; justify-content:center; font-size:13px; flex-shrink:0;}
+  .ios-ico.azul{background:#dbe9ff;}
+  .ios-val{color:#0a84ff; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0;}  .atajo-mas{margin-top:10px; border-top:1px dashed var(--line); padding-top:9px;}
+  .atajo-mas summary{font-size:12.5px; font-weight:700; color:var(--ink-soft); cursor:pointer;}
+  .lugar{border-top:1px solid var(--line); padding:10px 2px 2px; font-size:13px;}
+  .lugar:first-of-type{border-top:none; padding-top:0;}
+  .lugar b{color:var(--ink);}
+  .lugar > span{font-size:10.5px; font-weight:700; color:var(--mint-deep); background:var(--mint-soft); border-radius:999px; padding:2px 7px; margin-left:4px;}
+  .lugar p{margin:4px 0 0; color:var(--ink-soft); line-height:1.5; font-size:12.5px;}
   .atajo-pill.nueva{background:var(--ink); color:#fff;}
   .atajo-pill{font-size:11px; font-weight:700; padding:4px 9px; border-radius:999px; background:var(--mint-soft); color:var(--mint-deep); flex-shrink:0;}
   .atajo-estado{font-size:12.5px; font-weight:600; padding:10px 12px; border-radius:11px; background:var(--card); border:1px solid var(--line); color:var(--ink-soft); margin-bottom:10px; line-height:1.45;}
@@ -461,7 +491,7 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div id="appBuild" data-build="2026-12-11-11" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-11</div>
+    <div id="appBuild" data-build="2026-12-11-13" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-13</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>
@@ -486,126 +516,144 @@
 <!-- Atajo del iPhone: registrar sin abrir la app -->
 <div class="sheet-overlay" id="overlayAtajo">
   <div class="sheet">
-    <h2>⚡ Botones rápidos y widgets</h2>
+    <h2>⚡ Botones rápidos</h2>
+    <div class="atajo-nota">Registra un gasto o un ingreso en segundos desde el Centro de Control, un widget o los Ajustes rápidos, sin abrir Reckly.</div>
     <div class="atajo-estado" id="atajoEstado"></div>
-    <div class="atajo-nota">Registra un ingreso o egreso desde el Centro de Control, un widget o los Ajustes rápidos, sin abrir Reckly. Cada movimiento queda en tu "bandeja" de Google y Reckly lo trae solo cuando la abres.</div>
 
-    <div class="guide-step">
-      <div class="guide-num">1</div>
-      <div class="guide-body">
-        <div class="guide-step-title">Crea tu bandeja (un toque)</div>
-        <div class="guide-step-desc">Reckly la crea y la publica por ti en tu cuenta de Google, desde el celular. Google te pedirá permiso la primera vez.</div>
-        <div class="atajo-btns">
-          <button class="btn primary" id="btnAtajoAuto">⚡ Crear mi bandeja</button>
+    <!-- PASO 1: bandeja -->
+    <section class="paso" id="paso1">
+      <div class="paso-cab">
+        <span class="paso-num" id="paso1Num">1</span>
+        <div>
+          <div class="paso-titulo">Activa tu bandeja</div>
+          <div class="paso-sub">Es donde llegan los movimientos del botón. Un solo toque.</div>
         </div>
-        <div class="atajo-progreso" id="atajoAutoEstado" role="status"></div>
-        <div class="atajo-ayuda" id="atajoAutoAyuda" style="display:none;">
-          <div id="atajoAutoAyudaTexto"></div>
-          <div class="atajo-btns">
-            <button class="btn ghost" id="btnAbrirBandeja" style="display:none;">↗ Abrir mi bandeja</button>
-          </div>
-        </div>
-        <div class="guide-step-desc atajo-requisitos"><b>Solo la primera vez</b>, Google pide dos interruptores. Si Reckly te avisa que falta alguno, actívalo con estos botones y vuelve a tocar "Crear mi bandeja":
-          <br>• <b>1. Activar en mi cuenta:</b> en la página que se abre, enciende <b>"API de Google Apps Script"</b>.
-          <br>• <b>2. Activar en Google Cloud</b> (solo el dueño del proyecto de Reckly, una vez): toca <b>Habilitar</b>.
-          <div class="atajo-btns">
-            <button class="btn ghost" id="btnActivarApiUsuario">1. Activar en mi cuenta</button>
-            <button class="btn ghost" id="btnActivarApiCloud">2. Activar en Google Cloud</button>
-          </div></div>
-
-        <details class="atajo-manual">
-          <summary>Prefiero hacerlo a mano</summary>
-          <div class="guide-step-desc">1) Toca <b>Copiar código</b> y <b>Abrir Apps Script</b> (crea un proyecto nuevo; en el iPhone usa Safari en modo escritorio: <b>aA › Solicitar sitio de escritorio</b>). Borra lo que haya, pega y toca 💾.
-            <br>2) <b>Implementar › Nueva implementación</b> › ⚙️ <b>Aplicación web</b>. "Ejecutar como": <b>Yo</b>. "Quién tiene acceso": <b>Cualquier usuario</b>. Toca <b>Implementar</b> y copia la <b>URL de la aplicación web</b>.
-            <br>3) Pégala aquí y toca <b>Guardar y probar</b>.</div>
-          <div class="atajo-btns">
-            <button class="btn ghost" id="btnAtajoCopiarCodigo">📋 Copiar código</button>
-            <button class="btn ghost" id="btnAtajoAbrirHoja">↗ Abrir Apps Script</button>
-          </div>
-          <div class="field" style="margin:8px 0;">
-            <input type="url" id="inAtajoUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="260">
-          </div>
-          <div class="atajo-btns">
-            <button class="btn ghost" id="btnAtajoGuardarUrl">Guardar y probar</button>
-          </div>
-        </details>
       </div>
-    </div>
+      <button class="btn primary btn-ancho" id="btnAtajoAuto">⚡ Activar mi bandeja</button>
+      <div class="atajo-progreso" id="atajoAutoEstado" role="status"></div>
+      <div class="atajo-ayuda" id="atajoAutoAyuda" style="display:none;">
+        <div id="atajoAutoAyudaTexto"></div>
+        <div class="atajo-btns">
+          <button class="btn ghost" id="btnAbrirBandeja" style="display:none;">↗ Abrir mi bandeja</button>
+        </div>
+      </div>
+      <details class="atajo-mas" id="detallesApi">
+        <summary>¿Salió un aviso de "API no activada"?</summary>
+        <ol class="mini-pasos">
+          <li>Toca <b>Activar en mi cuenta</b> y enciende <b>"API de Google Apps Script"</b>.</li>
+          <li>Si el aviso sigue, toca <b>Activar en Google Cloud</b> › <b>Habilitar</b> (solo el dueño del proyecto, una vez).</li>
+          <li>Vuelve aquí y toca <b>Activar mi bandeja</b> otra vez.</li>
+        </ol>
+        <div class="atajo-btns">
+          <button class="btn ghost" id="btnActivarApiUsuario">Activar en mi cuenta</button>
+          <button class="btn ghost" id="btnActivarApiCloud">Activar en Google Cloud</button>
+        </div>
+      </details>
+      <details class="atajo-mas">
+        <summary>Prefiero hacerlo a mano</summary>
+        <ol class="mini-pasos">
+          <li>Toca <b>Copiar código</b> y <b>Abrir Apps Script</b> (en el iPhone usa Safari: <b>aA › Solicitar sitio de escritorio</b>). Borra lo que haya, pega y toca 💾.</li>
+          <li><b>Implementar › Nueva implementación</b> › ⚙️ <b>Aplicación web</b>. "Ejecutar como": <b>Yo</b>. "Quién tiene acceso": <b>Cualquier usuario</b>. Toca <b>Implementar</b> y copia la URL.</li>
+          <li>Pégala aquí y toca <b>Guardar y probar</b>.</li>
+        </ol>
+        <div class="atajo-btns">
+          <button class="btn ghost" id="btnAtajoCopiarCodigo">📋 Copiar código</button>
+          <button class="btn ghost" id="btnAtajoAbrirHoja">↗ Abrir Apps Script</button>
+        </div>
+        <div class="field" style="margin:8px 0;">
+          <input type="url" id="inAtajoUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="260">
+        </div>
+        <div class="atajo-btns">
+          <button class="btn ghost" id="btnAtajoGuardarUrl">Guardar y probar</button>
+        </div>
+      </details>
+    </section>
 
     <div class="plat-tabs requiere-bandeja" role="tablist">
-      <button class="plat-tab" data-plat="ios" role="tab"> iPhone</button>
-      <button class="plat-tab" data-plat="android" role="tab">🤖 Android</button>
+      <button class="plat-tab" data-plat="ios" role="tab">iPhone</button>
+      <button class="plat-tab" data-plat="android" role="tab">Android</button>
     </div>
 
-    <!-- iPhone -->
+    <!-- iPhone: pasos 2 y 3 -->
     <div id="panelIos" class="requiere-bandeja">
-      <div class="atajo-nota">Apple no permite que una app cree atajos ni botones por sí sola: el atajo se arma una vez a mano en la app <b>Atajos</b>. Tus cuentas aparecen solas: no tienes que escribirlas ni rehacer el atajo cuando crees una cuenta nueva.</div>
-      <div class="guide-step">
-        <div class="guide-num">2</div>
-        <div class="guide-body">
-          <div class="guide-step-title">Arma el atajo (una sola vez)</div>
-          <div class="atajo-btns">
-            <button class="btn ghost" id="btnAtajoAbrirAtajos">↗ Abrir Atajos</button>
-            <button class="btn ghost" id="btnAtajoCopiarUrl">📋 Copiar URL</button>
-            <button class="btn ghost" id="btnAtajoCopiarClave">🔑 Copiar clave</button>
+      <section class="paso">
+        <div class="paso-cab">
+          <span class="paso-num">2</span>
+          <div>
+            <div class="paso-titulo">Crea el botón</div>
+            <div class="paso-sub">Una sola vez, menos de un minuto. Apple no deja que una app lo cree sola, pero Reckly te deja casi todo listo.</div>
           </div>
-          <ol class="atajo-lista">
-            <li><b>Obtener contenido de URL</b>: pega la URL. En "Mostrar más": Método <b>POST</b>, Cuerpo <b>JSON</b> con dos campos de texto: <code>accion</code> = <code>cuentas</code> y <code>clave</code> = tu clave.</li>
-            <li><b>Obtener valor del diccionario</b>: valor de <code>cuentas</code> en "Contenido de la URL".</li>
-            <li><b>Elegir de la lista</b> con "Valor del diccionario" y el texto "¿Cuenta?".</li>
-            <li><b>Lista</b> con <code>Egreso</code> e <code>Ingreso</code>, y luego <b>Elegir de la lista</b> con el texto "¿Tipo?".</li>
-            <li><b>Pedir entrada</b> tipo <b>Número</b>: "¿Monto?".</li>
-            <li><b>Pedir entrada</b> tipo <b>Texto</b>: "¿Descripción? (opcional)".</li>
-            <li><b>Obtener contenido de URL</b> otra vez: misma URL, <b>POST</b>, <b>JSON</b> con: <code>accion</code> = <code>agregar</code> · <code>clave</code> = tu clave · <code>tipo</code> = "Elemento elegido" del punto 4 · <code>cuenta</code> = "Elemento elegido" del punto 3 · <code>monto</code> (Número) = "Entrada proporcionada" del punto 5 · <code>desc</code> = "Entrada proporcionada" del punto 6.</li>
-            <li><b>Obtener valor del diccionario</b>: <code>mensaje</code> en "Contenido de la URL", y luego <b>Mostrar notificación</b> con ese valor.</li>
-          </ol>
-          <div class="guide-step-desc">Nómbralo <b>Registrar movimiento</b> y pruébalo con ▶︎.</div>
         </div>
-      </div>
-      <div class="guide-step">
-        <div class="guide-num">3</div>
-        <div class="guide-body">
-          <div class="guide-step-title">Ponlo donde quieras</div>
-          <ul class="atajo-lugares">
-            <li><b>Centro de Control</b> (iOS 18+): abre el Centro de Control › <b>+</b> › <b>Agregar un control</b> › busca <b>Atajos</b> › <b>Atajo</b> › "Registrar movimiento".</li>
-            <li><b>Widget en la pantalla de inicio</b>: mantén presionado un espacio vacío › <b>Editar › Agregar widget</b> › <b>Atajos</b> › elige el tamaño › toca el widget y elige "Registrar movimiento".</li>
-            <li><b>Pantalla bloqueada</b> (iOS 18+): mantén presionada la pantalla bloqueada › <b>Personalizar › Pantalla bloqueada</b> › toca un botón inferior (linterna o cámara) › <b>−</b> › <b>+</b> › <b>Atajo</b>.</li>
-            <li><b>Botón de Acción</b> (iPhone 15 Pro y posteriores): Ajustes › <b>Botón de Acción</b> › <b>Atajo</b>.</li>
-            <li><b>Tocar atrás</b> (doble toque en la parte trasera): Ajustes › Accesibilidad › Tocar › <b>Tocar atrás</b>.</li>
-            <li><b>Ícono propio</b>: en Atajos mantén presionado el atajo › <b>Compartir › Agregar a pantalla de inicio</b>.</li>
-          </ul>
+        <button class="btn primary btn-ancho" id="btnCopiarEnlaceRapido">⚡ Crear mi botón en Atajos</button>
+        <div class="paso-sub" style="margin:6px 2px 0;">Copia tu enlace y abre la app Atajos con un atajo nuevo, todo de una vez.</div>
+        <ol class="ios-pasos">
+          <li>
+            <div class="ios-txt">Abajo toca <b>Buscar acciones</b>, escribe <b>URL</b> y toca la acción <b>URL</b>.</div>
+            <div class="ios-accion"><span class="ios-ico azul">🔗</span><span>URL</span><span class="ios-val">apple.com</span></div>
+          </li>
+          <li>
+            <div class="ios-txt">Toca <b>apple.com</b>, bórralo y <b>pega</b> (mantén presionado › Pegar). Tu enlace ya está copiado.</div>
+            <div class="ios-accion"><span class="ios-ico azul">🔗</span><span>URL</span><span class="ios-val">https://…/rapido.html#c=…</span></div>
+          </li>
+          <li>
+            <div class="ios-txt">Busca otra vez, escribe <b>Mostrar página web</b> y tócala. Queda así:</div>
+            <div class="ios-accion"><span class="ios-ico azul">🧭</span><span>Mostrar página web</span><span class="ios-val">URL</span></div>
+          </li>
+          <li>
+            <div class="ios-txt">Arriba toca <b>Nuevo atajo</b> › <b>Cambiar nombre</b> › escribe <b>Registrar movimiento</b> y toca <b>OK</b>. ¡Listo!</div>
+          </li>
+        </ol>
+        <div class="atajo-btns">
+          <button class="btn ghost" id="btnAtajoAbrirAtajos">📋 Copiar enlace otra vez</button>
+        </div>        <button class="btn ghost btn-ancho" id="btnProbarEnlaceRapido">👀 Ver cómo se verá</button>
+      </section>
+      <section class="paso">
+        <div class="paso-cab">
+          <span class="paso-num">3</span>
+          <div>
+            <div class="paso-titulo">Ponlo a la mano</div>
+            <div class="paso-sub">Elige uno o varios lugares.</div>
+          </div>
         </div>
-      </div>
+        <div class="lugar"><b>Centro de Control</b> <span>iOS 18+</span><p>Abre el Centro de Control › <b>+</b> (arriba a la izquierda) › <b>Agregar un control</b> › busca <b>Atajo</b> › elige <b>Registrar movimiento</b>.</p></div>
+        <div class="lugar"><b>Widget en la pantalla de inicio</b><p>Mantén presionado un espacio vacío › <b>Editar › Agregar widget</b> › <b>Atajos</b> › agrégalo y elige <b>Registrar movimiento</b>.</p></div>
+        <div class="lugar"><b>Pantalla bloqueada</b> <span>iOS 18+</span><p>Mantén presionada la pantalla bloqueada › <b>Personalizar</b> › cambia la linterna o la cámara por <b>Atajo</b>.</p></div>
+        <div class="lugar"><b>Botón de Acción</b> <span>iPhone 15 Pro y posteriores</span><p>Ajustes › <b>Botón de Acción</b> › <b>Atajo</b>.</p></div>
+        <div class="lugar"><b>Tocar atrás</b><p>Ajustes › Accesibilidad › Tocar › <b>Tocar atrás</b> (doble toque en la parte trasera del iPhone).</p></div>
+      </section>
     </div>
 
-    <!-- Android -->
+    <!-- Android: pasos 2 y 3 -->
     <div id="panelAndroid" style="display:none;">
-      <div class="guide-step">
-        <div class="guide-num">A</div>
-        <div class="guide-body">
-          <div class="guide-step-title">Botones en el ícono de Reckly (no requiere nada)</div>
-          <div class="guide-step-desc">Con Reckly instalada (menú ⋮ de Chrome › <b>Instalar app</b>), <b>mantén presionado el ícono de Reckly</b>: aparecen "Registrar egreso" y "Registrar ingreso". Arrastra el que quieras a la pantalla de inicio y tendrás un botón propio. Abren Reckly con el formulario listo.</div>
+      <section class="paso requiere-bandeja">
+        <div class="paso-cab">
+          <span class="paso-num">2</span>
+          <div>
+            <div class="paso-titulo">Crea el botón (automático)</div>
+            <div class="paso-sub">Con la app gratuita <b>HTTP Shortcuts</b>. Reckly arma el botón por ti.</div>
+          </div>
         </div>
-      </div>
-      <div class="guide-step requiere-bandeja">
-        <div class="guide-num">B</div>
-        <div class="guide-body">
-          <div class="guide-step-title">Ajustes rápidos y widget, sin abrir la app</div>
-          <div class="guide-step-desc">Android no deja que una app web cree botones en los Ajustes rápidos ni widgets. Lo hace <b>HTTP Shortcuts</b>, una app gratuita y de código abierto. Reckly le crea el botón automáticamente.</div>
-          <ol class="atajo-lista">
-            <li>Instala HTTP Shortcuts <button class="mini-copy" id="btnAndroidPlay">abrir Google Play</button></li>
-            <li>Toca el botón de abajo y luego <b>Abrir en HTTP Shortcuts</b>. Acepta la importación.
-              <div class="atajo-btns">
-                <button class="btn primary" id="btnAndroidPreparar">⚡ Crear el botón automáticamente</button>
-              </div>
-              <a class="btn ghost android-link" id="lnkAndroidImport" href="#" style="display:none;">↗ Abrir en HTTP Shortcuts</a>
-            </li>
-            <li><b>Ajustes rápidos</b>: desliza dos veces desde arriba › ✏️ <b>Editar</b> › arrastra el mosaico de <b>HTTP Shortcuts</b> a tus mosaicos.</li>
-            <li><b>Widget</b>: mantén presionada la pantalla de inicio › <b>Widgets</b> › <b>HTTP Shortcuts</b> › arrástralo y elige "Registrar movimiento".</li>
-          </ol>
-          <div class="guide-step-desc">Al tocarlo te pregunta tipo, cuenta, monto y descripción, y lo guarda en la bandeja. El enlace de instalación es de un solo uso y caduca en 10 minutos; si no funcionó, vuelve a tocar el botón.</div>
+        <ol class="mini-pasos grandes">
+          <li>Instala HTTP Shortcuts: <button class="mini-copy" id="btnAndroidPlay">Abrir Google Play ↗</button></li>
+          <li>Vuelve aquí y toca:
+            <button class="btn primary btn-ancho" id="btnAndroidPreparar" style="margin-top:8px;">⚡ Crear mi botón</button>
+            <a class="btn ghost android-link" id="lnkAndroidImport" href="#" style="display:none;">↗ Abrir en HTTP Shortcuts</a>
+          </li>
+          <li>Toca <b>Abrir en HTTP Shortcuts</b> y acepta la importación. ¡Listo!</li>
+        </ol>
+      </section>
+      <section class="paso">
+        <div class="paso-cab">
+          <span class="paso-num">3</span>
+          <div>
+            <div class="paso-titulo">Ponlo a la mano</div>
+            <div class="paso-sub">Elige uno o varios lugares.</div>
+          </div>
         </div>
-      </div>
+        <div class="lugar requiere-bandeja"><b>Ajustes rápidos</b><p>Desliza dos veces desde arriba › ✏️ <b>Editar</b> › arrastra el mosaico de <b>HTTP Shortcuts</b> a tus mosaicos.</p></div>
+        <div class="lugar requiere-bandeja"><b>Widget</b><p>Mantén presionada la pantalla de inicio › <b>Widgets</b> › <b>HTTP Shortcuts</b> › elige <b>Registrar movimiento</b>.</p></div>
+        <div class="lugar"><b>Accesos en el ícono de Reckly</b> <span>sin configurar nada</span><p>Mantén presionado el ícono de Reckly: aparecen <b>Registrar egreso</b> e <b>Registrar ingreso</b>. Arrástralos a tu pantalla de inicio.</p></div>
+      </section>
     </div>
 
     <div class="sheet-actions">
@@ -658,7 +706,7 @@
     </div>
     <div class="field" id="fieldEA" style="display:none;">
       <label>Tasa efectiva anual (E.A. %)</label>
-      <input type="number" id="inEA" class="num-input" placeholder="Ej. 12.5" inputmode="decimal" min="0" max="100" step="any">
+      <input type="text" id="inEA" class="num-input" placeholder="Ej. 9,5" inputmode="decimal" autocomplete="off" maxlength="6">
     </div>
     <div class="swrow">
       <span class="swlabel">Programar movimientos automáticos</span>
@@ -852,7 +900,7 @@
         </div>
         <div class="field" id="fieldCompraEA" style="display:none;">
           <label>Tasa efectiva anual (E.A. %)</label>
-          <input type="number" id="inCompraEA" placeholder="Ej. 24" inputmode="decimal" min="0" max="200" step="any">
+          <input type="text" id="inCompraEA" placeholder="Ej. 24,5" inputmode="decimal" autocomplete="off" maxlength="6">
         </div>
         <div class="field">
           <label>Cuenta que pagará las cuotas</label>
@@ -967,6 +1015,6 @@
 
 <!-- "?v=" con la versión: cuando hay una versión nueva, el navegador descarga el app.js nuevo
      en lugar de usar el guardado en caché. Debe coincidir con data-build de #appBuild. -->
-<script src="app.js?v=2026-12-11-11"></script>
+<script src="app.js?v=2026-12-11-13"></script>
 </body>
 </html>

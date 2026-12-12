@@ -645,6 +645,29 @@
     const amount = Number((entero || '0') + '.' + (dec || '0'));
     return Number.isFinite(amount) && amount > 0 && amount <= MAX_AMOUNT ? redondear2(amount) : 0;
   }
+  // ---------- Tasas en porcentaje (E.A.) ----------
+  // Antes eran type="number": en un iPhone en español el teclado pone coma ("9,5")
+  // y el navegador lo daba por inválido, así que la tasa se guardaba mal o se rechazaba.
+  // Ahora son de texto con teclado decimal y se acepta coma o punto (máx. 2 decimales).
+  function formatearTasa(valor){
+    let s = String(valor == null ? '' : valor).replace(/\./g, ',').replace(/[^\d,]/g, '');
+    const i = s.indexOf(',');
+    let entero = (i >= 0 ? s.slice(0, i) : s).replace(/^0+(?=\d)/, '').slice(0, 3);
+    const dec = i >= 0 ? s.slice(i + 1).replace(/\D/g, '').slice(0, 2) : null;
+    if(!entero && dec !== null) entero = '0';
+    return dec === null ? entero : entero + ',' + dec;
+  }
+  function tasaValue(el){
+    const s = formatearTasa(el.value);
+    if(!s) return 0;
+    const n = Number(s.replace(',', '.'));
+    return Number.isFinite(n) ? redondear2(n) : NaN;
+  }
+  function mostrarTasa(n){ return (Number(n) > 0) ? formatearTasa(String(redondear2(Number(n)))) : ''; }
+  ['inEA','inCompraEA'].forEach(id=>{
+    const el = document.getElementById(id);
+    el.addEventListener('input', ()=>{ el.value = formatearTasa(el.value); });
+  });
   attachCurrencyInput(document.getElementById('inCuentaSaldo'));
   attachCurrencyInput(document.getElementById('inMovMonto'));
   attachCurrencyInput(document.getElementById('inAutoMonto'));
@@ -1671,7 +1694,7 @@
   const ATAJO_CLAVE_RE = /^[a-f0-9]{48}$/;
   const ATAJO_ID_RE = /^[A-Za-z0-9-]{8,60}$/;
   // Versión del código de la bandeja. Si la del usuario es más vieja, se le pide actualizarla.
-  const BANDEJA_VERSION = 4;
+  const BANDEJA_VERSION = 5;
   let avisoVersionBandeja = false;
 
   function atajoConfigurado(){
@@ -1835,7 +1858,7 @@ function agregar_(p) {
   }
   const id = Utilities.getUuid();
   props_().setProperty('mov_' + id, JSON.stringify({
-    id: id, fecha: new Date().toISOString(), tipo: tipo, cuenta: cuenta, monto: monto, desc: texto_(p.desc, 200)
+    id: id, fecha: new Date().toISOString(), tipo: tipo, cuenta: cuenta, monto: monto, desc: texto_(p.desc, 200), cat: texto_(p.cat, 60)
   }));
   return salida_({ ok: true, mensaje: '✅ ' + tipo + ' de $ ' + miles_(monto) + ' en ' + cuenta + '. Se verá en Reckly al abrirla.' });
 }
@@ -1970,8 +1993,8 @@ function salida_(obj) {
   // Traduce los errores conocidos de Google a instrucciones claras.
   function explicarErrorInstalacion(e){
     const m = errorTexto(e);
-    if(/has not enabled the Apps Script API|usersettings/i.test(m)) return { tipo: 'usuario', texto: 'Falta activar "API de Google Apps Script" en tu cuenta. Toca "1. Activar en mi cuenta", enciende el interruptor y vuelve a tocar "Crear mi bandeja".' };
-    if(/has not been used in project|SERVICE_DISABLED|is disabled|accessNotConfigured/i.test(m)) return { tipo: 'cloud', texto: 'Falta activar "Apps Script API" en el proyecto de Google Cloud de Reckly (lo hace una sola vez el dueño del proyecto). Toca "2. Activar en Google Cloud", luego "Habilitar", espera un minuto y vuelve a intentarlo.' };
+    if(/has not enabled the Apps Script API|usersettings/i.test(m)) return { tipo: 'usuario', texto: 'Falta activar "API de Google Apps Script" en tu cuenta. Toca "Activar en mi cuenta" (abajo), enciende el interruptor y vuelve a tocar "Activar mi bandeja".' };
+    if(/has not been used in project|SERVICE_DISABLED|is disabled|accessNotConfigured/i.test(m)) return { tipo: 'cloud', texto: 'Falta activar "Apps Script API" en el proyecto de Google Cloud de Reckly (lo hace una sola vez el dueño del proyecto). Toca "Activar en Google Cloud" (abajo), luego "Habilitar", espera un minuto y vuelve a intentarlo.' };
     return { tipo: 'otro', texto: m };
   }
 
@@ -2057,12 +2080,15 @@ function salida_(obj) {
         renderAtajoEstado();
         importarBandeja({ forzar: true, silencioso: true });
         sincronizarCuentasBandeja(true);
-        showToast('✅ Bandeja lista. Ahora crea tu botón (pasos de abajo)');
+        showToast('✅ Bandeja lista. Sigue con el paso 2');
+        setTimeout(()=>{ const pt = document.querySelector('#overlayAtajo .plat-tabs'); if(pt) pt.scrollIntoView({behavior:'smooth', block:'start'}); }, 300);
       })
       .catch(e=>{
         const x = explicarErrorInstalacion(e);
         estado.textContent = '';
         ayuda.style.display = 'block';
+        // Si falta activar la API, se abre sola la ayuda con los dos botones.
+        if(x.tipo === 'usuario' || x.tipo === 'cloud') document.getElementById('detallesApi').open = true;
         document.getElementById('atajoAutoAyudaTexto').textContent = e && e.necesitaAutorizar
           ? 'La bandeja se publicó, pero Google aún no la deja responder. Toca "Abrir mi bandeja", acepta si Google te lo pide, vuelve aquí y toca "Crear mi bandeja" otra vez.'
           : x.texto;
@@ -2115,7 +2141,8 @@ function salida_(obj) {
         const fecha = safeDate(r.fecha);
         const m = {
           id: movId, tipo, cuenta: cuenta.nombre, monto,
-          descripcion: cleanText(String(r.desc || '')), categoria: '', groupId: null,
+          // Categoría del formulario rápido: solo se acepta si existe para ese tipo.
+          descripcion: cleanText(String(r.desc || '')), categoria: (tipo === 'Ingreso' ? CATEGORIAS_INGRESO : CATEGORIAS_EGRESO).some(c=>c.v === r.cat) ? r.cat : '', groupId: null,
           fecha, fechaLabel: new Date(fecha).toLocaleDateString('es-CO', {day:'2-digit', month:'short'})
         };
         data.movimientos.push(m);
@@ -2276,7 +2303,7 @@ showToast(r.mensaje);
         ? 'Tu bandeja tiene el código anterior. Toca "Copiar código" (paso 1), pégalo en Apps Script y usa Implementar › Administrar implementaciones › ✏️ › Versión: Nueva versión.'
         : msg, 'No se pudo preparar el botón de Android');
     }finally{
-      btn.disabled = false; btn.textContent = '⚡ Crear el botón automáticamente';
+      btn.disabled = false; btn.textContent = '⚡ Crear mi botón';
     }
   };
   document.getElementById('lnkAndroidImport').addEventListener('click', ()=>{
@@ -2328,11 +2355,16 @@ showToast(r.mensaje);
     est.className = 'atajo-estado' + (conectado ? ' on' : '');
     est.textContent = conectado
       ? '✅ Bandeja lista. Reckly la revisa cada vez que la abres.'
-      : 'Toca "Crear mi bandeja" y luego arma el botón de tu teléfono (pasos 2 y 3).';
+      : 'Empieza por el paso 1. Después solo te faltan los pasos 2 y 3.';
     const btnAuto = document.getElementById('btnAtajoAuto');
     const desactualizada = conectado && bandejaVersionVista && bandejaVersionVista < BANDEJA_VERSION;
-    btnAuto.textContent = !conectado ? '⚡ Crear mi bandeja' : (desactualizada ? '🔄 Actualizar mi bandeja' : '🔄 Reinstalar mi bandeja');
-    btnAuto.className = 'btn ' + (!conectado || desactualizada ? 'primary' : 'ghost');
+    btnAuto.textContent = !conectado ? '⚡ Activar mi bandeja' : (desactualizada ? '🔄 Actualizar mi bandeja' : '✓ Bandeja activa · reinstalar');
+    btnAuto.className = 'btn btn-ancho ' + (!conectado || desactualizada ? 'primary' : 'ghost');
+    // Con la bandeja ya activa, el paso 1 se compacta para que lo primero que se vea sea el paso 2.
+    document.getElementById('paso1').classList.toggle('compacto', conectado && !desactualizada);
+    const num1 = document.getElementById('paso1Num');
+    num1.textContent = conectado ? '✓' : '1';
+    num1.classList.toggle('hecho', conectado);
     document.getElementById('atajoAutoEstado').textContent = '';
     document.getElementById('atajoAutoAyuda').style.display = 'none';
     document.getElementById('inAtajoUrl').value = settings.atajoUrl || '';
@@ -2380,16 +2412,32 @@ showToast(r.mensaje);
     }
   };
   document.getElementById('btnAtajoAbrirAtajos').onclick = ()=>{
-    // Abre la app Atajos de Apple directamente en un atajo nuevo.
-    window.location.href = 'shortcuts://create-shortcut';
+    if(!atajoConfigurado()){ showToast('Primero activa tu bandeja (paso 1)'); return; }
+    copiarTexto(enlaceRapido(), '📋 Enlace copiado. Pégalo en la acción URL');
   };
-  document.getElementById('btnAtajoCopiarUrl').onclick = ()=>{
-    if(!atajoConfigurado()){ showToast('Completa primero los pasos 1 a 3'); return; }
-    copiarTexto(settings.atajoUrl, 'URL copiada');
+  // Enlace personal al formulario rápido (rapido.html). La dirección de la bandeja y su
+  // clave van en el fragmento (#c=…), que el navegador nunca envía a ningún servidor.
+  function enlaceRapido(){
+    const datos = new TextEncoder().encode(JSON.stringify({ u: settings.atajoUrl, k: settings.atajoClave }));
+    return location.origin + location.pathname.replace(/[^/]*$/, '') + 'rapido.html#c=' + b64url(datos);
+  }
+  // Un solo toque: copia el enlace personal y abre la app Atajos en un atajo nuevo.
+  // (Apple no permite que una página web cree el atajo por sí sola.)
+  document.getElementById('btnCopiarEnlaceRapido').onclick = async ()=>{
+    if(!atajoConfigurado()){ showToast('Primero activa tu bandeja (paso 1)'); return; }
+    let copiado = false;
+    try{ await navigator.clipboard.writeText(enlaceRapido()); copiado = true; }catch(e){}
+    if(!copiado){ showToast('No se pudo copiar el enlace. Toca "Copiar enlace otra vez"'); return; }
+    if(plataformaDetectada() !== 'ios'){
+      showToast('📋 Enlace copiado. Abre Atajos en tu iPhone para crear el botón');
+      return;
+    }
+    showToast('📋 Enlace copiado. Abriendo Atajos…');
+    setTimeout(()=>{ window.location.href = 'shortcuts://create-shortcut'; }, 700);
   };
-  document.getElementById('btnAtajoCopiarClave').onclick = ()=>{
-    if(!atajoConfigurado()){ showToast('Completa primero los pasos 1 a 3'); return; }
-    copiarTexto(settings.atajoClave, 'Clave copiada');
+  document.getElementById('btnProbarEnlaceRapido').onclick = ()=>{
+    if(!atajoConfigurado()){ showToast('Primero activa tu bandeja (paso 1)'); return; }
+    window.open(enlaceRapido(), '_blank', 'noopener');
   };
   document.getElementById('btnAtajoDesactivar').onclick = ()=>{
     if(!confirm('¿Desactivar los botones rápidos?\n\nReckly dejará de leer la bandeja y se generará una clave nueva: tendrías que volver a pegar el código en Apps Script y volver a crear tus atajos (iPhone y Android).')) return;
@@ -2547,7 +2595,7 @@ showToast(r.mensaje);
     setSwitch('swIncluir', c.incluirTotal);
     setSwitch('swRendimiento', !!c.rendimiento);
     document.getElementById('fieldEA').style.display = c.rendimiento ? 'block' : 'none';
-    document.getElementById('inEA').value = c.rendimiento ? c.rendimiento.ea : '';
+    document.getElementById('inEA').value = c.rendimiento ? mostrarTasa(c.rendimiento.ea) : '';
     pendingAutomaticos = JSON.parse(JSON.stringify(c.automaticos || []));
     const hayAuto = pendingAutomaticos.length > 0;
     setSwitch('swProgramar', hayAuto);
@@ -2566,7 +2614,7 @@ showToast(r.mensaje);
     if(safeKey(nombre) !== nombre){ showToast('Ese nombre de cuenta no está permitido, usa otro'); return; }
     const incluirTotal = isOn('swIncluir');
     const tieneRend = isOn('swRendimiento');
-    let ea = parseFloat(document.getElementById('inEA').value || '0');
+    let ea = tasaValue(document.getElementById('inEA'));
     if(tieneRend){
       if(!isFinite(ea) || ea < 0 || ea > 100){
         showToast('La tasa E.A. debe estar entre 0% y 100%');
@@ -2795,7 +2843,7 @@ showToast(r.mensaje);
     const monto = currencyValue(document.getElementById('inMovTCMonto'));
     const cuotas = parseInt(document.getElementById('inCompraCuotas').value || '0', 10);
     const conInteres = isOn('swCompraInteres');
-    const ea = parseFloat(document.getElementById('inCompraEA').value || '0');
+    const ea = tasaValue(document.getElementById('inCompraEA'));
     const prev = document.getElementById('cuotaPreview');
     if(!monto || !cuotas || cuotas<1 || cuotas>120){ prev.textContent = ''; return; }
     const valorCuota = calcularCuotaFija(monto, cuotas, conInteres ? ea : 0);
@@ -2891,7 +2939,7 @@ showToast(r.mensaje);
       const fechaVal = document.getElementById('inCompraFecha').value;
       const cuentaCuotas = document.getElementById('inCompraCuenta').value;
       const conInteres = isOn('swCompraInteres');
-      const ea = parseFloat(document.getElementById('inCompraEA').value || '0');
+      const ea = tasaValue(document.getElementById('inCompraEA'));
       if(!cuotas || !isFinite(cuotas) || cuotas<1 || cuotas>120){ showToast('El número de cuotas debe estar entre 1 y 120'); return; }
       if(conInteres && (!isFinite(ea) || ea<0 || ea>200)){ showToast('La tasa E.A. no es válida (debe estar entre 0% y 200%)'); return; }
       if(!fechaVal || !Number.isFinite(new Date(fechaVal).getTime())){ showToast('Falta la fecha del primer pago para programarlo'); return; }

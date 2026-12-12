@@ -267,6 +267,13 @@ Controles:
     - Reckly enlaza ambas páginas y explica el error si falta alguno.
   - **Impacto en la verificación de Google:** `script.projects` y `script.deployments` son permisos sensibles. Para publicar la app a terceros sin advertencias, la verificación de Google deberá incluirlos. La instalación manual ("Prefiero hacerlo a mano") sigue disponible y no los requiere.
   - `connect-src` incluye `https://script.googleapis.com` solo para estas llamadas.
+- **Formulario rápido del iPhone (`rapido.html` + `rapido.js`, versión 5 de la bandeja):**
+  - El atajo de iOS tiene solo dos acciones: "URL" (el enlace personal) y "Mostrar página web".
+  - El enlace lleva la URL de la bandeja y su clave en el **fragmento** (`#c=<base64url(JSON)>`). El navegador nunca envía el fragmento a ningún servidor: GitHub Pages solo recibe la petición de `rapido.html`.
+  - La página no tiene dependencias externas y su CSP es propia y estricta: solo `script-src 'self'` y `connect-src` a Apps Script. No guarda nada salvo la última cuenta elegida, como comodidad.
+  - Valida la URL y la clave antes de usarlas. Envía `{accion:'agregar', tipo, cuenta, monto, desc, cat}` con `text/plain` y `credentials:'omit'`.
+  - La categoría solo se acepta al importar si existe en la lista de Reckly para ese tipo.
+  - Quien tenga el enlace (está en el atajo) puede usar la bandeja, igual que con la clave. Respuesta si se filtra: "Desactivar botones rápidos" y volver a activarlos.
 - **Decisión deliberada: sin bloqueo por intentos fallidos.** Con 192 bits, adivinar la clave es inviable. En cambio, un bloqueo global permitiría a cualquiera que conozca la URL dejar sin servicio al dueño enviando claves falsas. Esto se comprobó en las pruebas y por eso se quitó.
 - **Validación en Reckly al importar**: cada fila pasa por las mismas funciones de la app (`safePositiveAmount`, `cleanText`, `safeDate`); solo se importan movimientos de cuentas que existen; las filas dañadas se descartan; las de una cuenta inexistente quedan en la bandeja y se avisa al usuario. El id de cada movimiento importado deriva del id de la fila, así que un mismo movimiento **nunca** se importa dos veces aunque falle la confirmación.
 - Los movimientos del Atajo **no** pasan la regla de "saldo suficiente": representan gastos que ya ocurrieron. Si una cuenta queda en negativo, Reckly lo avisa.
