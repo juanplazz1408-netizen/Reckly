@@ -517,9 +517,25 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div id="appBuild" data-build="2026-12-11-26" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-26</div>
+    <div id="appBuild" data-build="2026-12-11-27" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-27</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Configuración inicial: bandeja de botones rápidos e intereses de cada noche -->
+<div class="sheet-overlay" id="overlayInicio">
+  <div class="sheet">
+    <h2>⚡ Último paso</h2>
+    <div class="atajo-nota">Reckly está dejando listos tus <b>botones rápidos</b> (registrar sin abrir la app) y los <b>intereses de cada noche</b> en tu hoja de Google.</div>
+    <div class="atajo-estado" id="inicioEstado"></div>
+    <button class="btn primary btn-ancho" id="btnInicioAccion" style="display:none;"></button>
+    <button class="btn ghost btn-ancho" id="btnInicioSecundario" style="display:none; margin-top:8px;"></button>
+    <div class="atajo-progreso" id="inicioProgreso" role="status"></div>
+    <span id="inicioPaso" hidden></span>
+    <div class="sheet-actions" style="margin-top:14px;">
+      <button class="btn ghost" id="closeInicio">Más tarde</button>
     </div>
   </div>
 </div>
@@ -1058,6 +1074,6 @@
 
 <!-- "?v=" con la versión: cuando hay una versión nueva, el navegador descarga el app.js nuevo
      en lugar de usar el guardado en caché. Debe coincidir con data-build de #appBuild. -->
-<script src="app.js?v=2026-12-11-26"></script>
+<script src="app.js?v=2026-12-11-27"></script>
 </body>
 </html>

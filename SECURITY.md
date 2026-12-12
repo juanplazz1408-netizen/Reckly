@@ -259,6 +259,8 @@ Controles:
 - **Instalación automática desde Reckly (API de Apps Script):**
   - El botón "Crear mi bandeja" pide, **solo en ese momento** y con un toque del usuario, los permisos `script.projects` (crear y editar proyectos de Apps Script) y `script.deployments` (publicarlos).
   - Ese token se guarda **solo en memoria** y vence en ~1 hora: nunca va a `localStorage` ni a las copias.
+  - **Instalación nueva (sin bandeja):** el botón "Conectar" pide en **una sola ventana** `drive.file` + `script.projects` + `script.deployments`, y Reckly crea la bandeja enseguida (pantalla "⚡ Último paso"). Si el usuario concede los tres, ese token completo también queda **solo en memoria** (no se guarda en `localStorage`): tras recargar o al vencer, la reconexión normal pide solo `drive.file`. Si el usuario desmarca los de Apps Script, Drive funciona igual y la bandeja se puede crear después en ⚡.
+  - Lo que Google no deja automatizar y Reckly guía con botones: encender una vez por cuenta "API de Google Apps Script" (script.google.com/home/usersettings) y aprobar los permisos de la propia bandeja (abrir su URL una vez).
   - Con él, Reckly hace cuatro llamadas: `projects.create`, `projects.updateContent` (código + manifiesto `webapp: {access: ANYONE_ANONYMOUS, executeAs: USER_DEPLOYING}`), `versions.create` y `deployments.create`. Para actualizar se usa `deployments.update`, que conserva la URL y la clave.
   - Los cuerpos de esas peticiones se validaron contra el documento de descubrimiento oficial de la API.
   - **Requisitos de una sola vez:**

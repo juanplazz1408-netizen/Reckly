@@ -1825,16 +1825,17 @@
   });
 
   document.getElementById('btnDisconnectGoogle').onclick = ()=>{
-    if(!localStorage.getItem(TOKEN_KEY) && !syncHabilitado()){
+    if(!localStorage.getItem(TOKEN_KEY) && !tokenMemoria && !syncHabilitado()){
       showToast('No hay ninguna sesión activa con Google en este dispositivo');
       return;
     }
-    const cached = readCachedToken();
+    const cached = readCachedToken() || tokenMemoria;
     let hecho = false;
     const finalizar = ()=>{
       if(hecho) return;
       hecho = true;
       localStorage.removeItem(TOKEN_KEY);
+      tokenMemoria = null; tokenScript = null;
       tokenClient = null;
       // Se pausa la sincronización (si no, la siguiente operación volvería a pedir
       // iniciar sesión). Se conserva el sheetId para reutilizar la misma hoja al reconectar.
@@ -2467,11 +2468,81 @@ function salida_(obj) {
 
   // Abre la bandeja en el navegador: Google muestra la pantalla de permisos y, al
   // aceptar, la bandeja crea su activador de medianoche. Al volver, Reckly comprueba sola.
-  function abrirAutorizacionBandeja(){
+  function abrirAutorizacionBandeja(idTexto){
     if(!ATAJO_URL_RE.test(settings.atajoUrl || '')) return;
     window.open(settings.atajoUrl, '_blank', 'noopener');
-    document.getElementById('atajoAutoEstado').textContent = 'Elige tu cuenta y toca "Permitir". Si sale "Google no verificó esta app", toca "Configuración avanzada" › "Ir a Reckly" (es normal: la bandeja es tuya). Luego vuelve a Reckly.';
+    document.getElementById(idTexto || 'atajoAutoEstado').textContent = 'Elige tu cuenta y toca "Permitir". Si sale "Google no verificó esta app", toca "Configuración avanzada" › "Ir a Reckly" (es normal: la bandeja es tuya). Luego vuelve a Reckly.';
   }
+
+  // ---------- Configuración inicial (al conectar Google Drive por primera vez) ----------
+  // Crea la bandeja sola con el permiso que se acaba de conceder y guía lo único que
+  // Google obliga a hacer a mano: el interruptor de la API (si está apagado) y aprobar
+  // los permisos de la propia bandeja.
+  function pintarInicio(paso, texto){
+    const est = document.getElementById('inicioEstado');
+    const acc = document.getElementById('btnInicioAccion');
+    const sec = document.getElementById('btnInicioSecundario');
+    const cerrar = document.getElementById('closeInicio');
+    document.getElementById('inicioProgreso').textContent = '';
+    est.className = 'atajo-estado' + (paso === 'listo' ? ' on' : '');
+    est.textContent = texto;
+    acc.style.display = sec.style.display = 'none';
+    acc.disabled = false;
+    if(paso === 'api'){
+      acc.textContent = '1. Abrir el interruptor de Google'; acc.style.display = 'flex'; acc.dataset.accion = 'api';
+      sec.textContent = '2. Ya lo activé, continuar'; sec.style.display = 'flex'; sec.dataset.accion = 'reintentar';
+    } else if(paso === 'autorizar'){
+      acc.textContent = '🔑 Autorizar en Google'; acc.style.display = 'flex'; acc.dataset.accion = 'autorizar';
+    } else if(paso === 'listo'){
+      acc.textContent = '⚡ Poner el botón en mi teléfono'; acc.style.display = 'flex'; acc.dataset.accion = 'atajo';
+    } else if(paso === 'error'){
+      sec.textContent = 'Intentar de nuevo'; sec.style.display = 'flex'; sec.dataset.accion = 'reintentar';
+    }
+    cerrar.textContent = paso === 'listo' ? 'Listo' : 'Más tarde';
+    document.getElementById('inicioPaso').textContent = paso;
+  }
+  function instalarInicio(tokenP){
+    pintarInicio('instalando', 'Preparando tus botones rápidos y los intereses de cada noche…');
+    const prog = document.getElementById('inicioProgreso');
+    return tokenP.then(token=> instalarBandeja(token, txt=>{ prog.textContent = txt; }))
+      .then(res=>{
+        logSecurityEvent('atajo_configurado', 'Bandeja instalada al conectar Google' + (res.autorizar ? ' (falta autorizar)' : ''));
+        renderAtajoEstado();
+        if(res.autorizar){
+          pintarInicio('autorizar', 'Falta un último toque: Google pide que apruebes los permisos de tu bandeja (escribir los intereses en tu hoja y ejecutarse sola cada medianoche). Es una sola vez.');
+        } else {
+          pintarInicio('listo', '✅ Todo listo: tus botones rápidos y los intereses de cada noche están activos.');
+          importarBandeja({ forzar: true, silencioso: true });
+        }
+      })
+      .catch(e=>{
+        const x = explicarErrorInstalacion(e);
+        logSecurityEvent('atajo_bandeja_error', 'Instalación inicial: ' + errorTexto(e));
+        if(x.tipo === 'usuario') pintarInicio('api', 'Falta encender un interruptor de Google (una sola vez por cuenta): "API de Google Apps Script". Tócalo abajo, enciéndelo y vuelve aquí.');
+        else pintarInicio('error', x.tipo === 'cloud'
+          ? 'Falta activar "Apps Script API" en el proyecto de Google Cloud de Reckly (lo hace una sola vez el dueño del proyecto). Puedes terminar después en Ajustes › ⚡.'
+          : 'No se pudo preparar la bandeja: ' + x.texto + '. Puedes intentarlo de nuevo o terminar después en Ajustes › ⚡.');
+      });
+  }
+  function configurarBandejaInicial(){
+    toggleOverlay('overlayInicio', true);
+    instalarInicio(pedirTokenScript());
+  }
+  document.getElementById('btnInicioAccion').onclick = e=>{
+    const a = e.currentTarget.dataset.accion;
+    if(a === 'api'){ window.open(URL_AJUSTE_USUARIO, '_blank', 'noopener'); return; }
+    if(a === 'autorizar'){ abrirAutorizacionBandeja('inicioProgreso'); return; }
+    if(a === 'atajo'){ toggleOverlay('overlayInicio', false); abrirAtajo(); }
+  };
+  document.getElementById('btnInicioSecundario').onclick = ()=>{
+    // El permiso (si venció) se pide dentro del toque para que el navegador abra la ventana.
+    instalarInicio(pedirTokenScript());
+  };
+  document.getElementById('closeInicio').onclick = ()=>{
+    const paso = document.getElementById('inicioPaso').textContent;
+    toggleOverlay('overlayInicio', false);
+    if(paso !== 'listo') showToast('Puedes terminar cuando quieras en Ajustes › ⚡ Botones rápidos');
+  };
   // ¿Ya está autorizada? Si responde, se quita el aviso y se envían los saldos de hoy.
   async function comprobarAutorizacionBandeja(){
     if(!atajoConfigurado()) return false;
@@ -2627,6 +2698,24 @@ function salida_(obj) {
         if(ok) showToast('✅ Bandeja lista');
       }), 1200);
       return;
+    }
+    // Lo mismo desde la configuración inicial.
+    if(document.getElementById('overlayInicio').classList.contains('show')){
+      const paso = document.getElementById('inicioPaso').textContent;
+      if(paso === 'autorizar' && settings.bandejaPorAutorizar){
+        document.getElementById('inicioProgreso').textContent = 'Comprobando…';
+        setTimeout(()=>comprobarAutorizacionBandeja().then(ok=>{
+          renderAtajoEstado();
+          if(ok) pintarInicio('listo', '✅ Todo listo: tus botones rápidos y los intereses de cada noche están activos.');
+          else document.getElementById('inicioProgreso').textContent = 'Tu bandeja todavía no responde. Si ya autorizaste, espera unos segundos y toca "Autorizar en Google" otra vez.';
+        }), 1200);
+        return;
+      }
+      // De vuelta del interruptor de la API: se reintenta sola si el permiso sigue vigente.
+      if(paso === 'api' && tokenScript && tokenScript.vence > Date.now() + 60000){
+        setTimeout(()=>instalarInicio(Promise.resolve(tokenScript.token)), 800);
+        return;
+      }
     }
     importarBandeja({silencioso:true});
   });
@@ -3857,6 +3946,10 @@ showToast(r.mensaje);
   }
 
   let onTokenResponse = null, onTokenError = null;
+  // Token de la primera conexión cuando incluye los permisos de Apps Script: vive solo en
+  // memoria (nunca en localStorage) y vence en una hora.
+  let tokenMemoria = null; // { access_token, expires_at }
+  const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
   function getTokenClient(){
     if(!HARDCODED_CLIENT_ID || HARDCODED_CLIENT_ID.indexOf('PEGA_AQUI') === 0 || typeof google === 'undefined' || !google.accounts || !google.accounts.oauth2) return null;
     if(!tokenClient){
@@ -3872,10 +3965,13 @@ showToast(r.mensaje);
     return tokenClient;
   }
 
-  function getToken(interactive){
+  // conScript: en la primera conexión se piden en UNA sola ventana Drive y los permisos
+  // para crear la bandeja (botones rápidos + intereses de cada noche).
+  function getToken(interactive, conScript){
     return new Promise((resolve,reject)=>{
       const cached = readCachedToken();
-      if(cached && cached.expires_at > Date.now()+60000){ resolve(cached.access_token); return; }
+      if(!conScript && cached && cached.expires_at > Date.now()+60000){ resolve(cached.access_token); return; }
+      if(!conScript && tokenMemoria && tokenMemoria.expires_at > Date.now()+60000){ resolve(tokenMemoria.access_token); return; }
       if(!interactive){ reject(new Error('token-expired: la sesión de Google venció, toca para volver a iniciar sesión')); return; }
       const tc = getTokenClient();
       if(!tc){ reject(new Error(typeof google === 'undefined' ? 'failed to fetch: no cargó el inicio de sesión de Google' : 'no-client-id')); return; }
@@ -3894,12 +3990,26 @@ showToast(r.mensaje);
           return;
         }
         const expires_at = Date.now() + (Number(resp.expires_in) || 3600)*1000;
-        try{ localStorage.setItem(TOKEN_KEY, JSON.stringify({access_token: resp.access_token, expires_at})); }catch(e){}
+        const oa = google.accounts.oauth2;
+        if(conScript && oa.hasGrantedAnyScope && !oa.hasGrantedAnyScope(resp, DRIVE_SCOPE)){
+          fin(null, new Error('access_denied: falta el permiso de Google Drive'));
+          return;
+        }
+        if(conScript && oa.hasGrantedAllScopes && oa.hasGrantedAllScopes(resp, ...SCRIPT_SCOPES.split(' '))){
+          // Con permisos de Apps Script: solo en memoria, también para crear la bandeja.
+          tokenMemoria = { access_token: resp.access_token, expires_at };
+          tokenScript = { token: resp.access_token, vence: expires_at };
+          try{ localStorage.removeItem(TOKEN_KEY); }catch(e){}
+        } else {
+          try{ localStorage.setItem(TOKEN_KEY, JSON.stringify({access_token: resp.access_token, expires_at})); }catch(e){}
+        }
         fin(resp.access_token);
       };
       onTokenError = (err)=> fin(null, new Error('popup ' + ((err && err.type) || 'closed')));
       // 'consent' solo la primera vez; después basta con confirmar la cuenta.
-      tc.requestAccessToken({ prompt: cached ? '' : 'consent' });
+      tc.requestAccessToken(conScript
+        ? { prompt: 'consent', scope: DRIVE_SCOPE + ' ' + SCRIPT_SCOPES }
+        : { prompt: cached ? '' : 'consent' });
     });
   }
 
@@ -3915,6 +4025,7 @@ showToast(r.mensaje);
       let err;
       if(res.status === 401){
         try{ localStorage.removeItem(TOKEN_KEY); }catch(e){}
+        tokenMemoria = null;
         err = new Error('token-expired: ' + msg);
       } else {
         err = new Error(msg);
@@ -4578,9 +4689,13 @@ showToast(r.mensaje);
       return;
     }
     showToast('Conectando con Google...');
+    // Sin bandeja todavía (instalación nueva): en la misma ventana se piden también los
+    // permisos para crearla, así los botones rápidos y los intereses de cada noche
+    // quedan activos desde el principio.
+    const conBandeja = !atajoConfigurado();
     // getToken(true) se llama sin await previo: debe ocurrir dentro del toque del
     // usuario para que el navegador permita abrir la ventana de Google.
-    const tokenP = getToken(true);
+    const tokenP = getToken(true, conBandeja);
     try{
       await tokenP;
       settings.syncActivo = true;
@@ -4591,7 +4706,8 @@ showToast(r.mensaje);
       if(lastError) throw new Error(lastError);
       render();
       logSecurityEvent('login_success', 'Conexión con Google Drive establecida');
-      showToast('Conectado y sincronizado ✅');
+      if(conBandeja && tokenScript && tokenScript.vence > Date.now() + 60000) configurarBandejaInicial();
+      else showToast('Conectado y sincronizado ✅');
     }catch(e){
       const detalle = errorTexto(e);
       lastError = settings.syncActivo ? detalle : null;
