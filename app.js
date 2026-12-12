@@ -88,6 +88,7 @@
   // Iconos de línea para mostrar/ocultar saldos (mismo estilo que el encabezado).
   const ICONO_OJO = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>';
   const ICONO_OJO_OFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.6 5.6A9.7 9.7 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.6 3.4"/><path d="M6.4 6.9C3.9 8.6 2.5 12 2.5 12s3.5 6.5 9.5 6.5a9.3 9.3 0 0 0 4.9-1.4"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/></svg>';
+  const ICONO_PAPELERA = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4h6v3"/></svg>';
   function pintarOjo(btn, oculto){
     btn.innerHTML = oculto ? ICONO_OJO_OFF : ICONO_OJO;
     btn.setAttribute('aria-label', oculto ? 'Mostrar saldos' : 'Ocultar saldos');
@@ -384,15 +385,38 @@
     if(!cred || !cred.rawId) throw new Error('No se creó la llave');
     return b64(cred.rawId);
   }
-  async function desbloquearConBiometria(){
+  // Face ID automático: al abrir Reckly o al volver a ella, si está bloqueada, se lanza
+  // Face ID / Touch ID solo (una vez por apertura), sin tener que tocar el botón.
+  // Los navegadores solo permiten la biometría a una web mediante "llaves de acceso"
+  // (WebAuthn); por eso la primera vez el sistema pide guardar una llave de acceso.
+  let bioEnCurso = false, bioAutoHecho = false, bioFin = 0;
+  function programarBioAuto(){
+    // Si la propia ventana de Face ID ocultó y mostró la página, no se repite en bucle.
+    if(bioEnCurso || Date.now() - bioFin < 2500) return;
+    bioAutoHecho = false;
+    setTimeout(()=>{
+      const c = leerLock();
+      if(!bloqueada || bioAutoHecho || bioEnCurso || !c || !c.webauthnId) return;
+      if(document.visibilityState !== 'visible') return;
+      if(c.esperaHasta > Date.now()) return;
+      bioAutoHecho = true;
+      desbloquearConBiometria({ automatico: true });
+    }, 450);
+  }
+  async function desbloquearConBiometria(opts){
+    const automatico = !!(opts && opts.automatico);
     const c = leerLock();
-    if(!c || !c.webauthnId) return;
+    if(!c || !c.webauthnId || bioEnCurso) return;
     const msg = document.getElementById('lockMsg');
+    bioEnCurso = true;
     try{
       const challenge = aleatorio(32);
       const r = await navigator.credentials.get({publicKey:{
-        challenge, allowCredentials:[{type:'public-key', id: deB64(c.webauthnId)}],
-        userVerification:'required', timeout:60000
+        challenge,
+        // transports 'internal': solo la llave de ESTE teléfono (Face ID / Touch ID);
+        // así el sistema no ofrece "usar otro dispositivo" ni códigos QR.
+        allowCredentials:[{type:'public-key', id: deB64(c.webauthnId), transports:['internal']}],
+        userVerification:'required', timeout:60000, hints:['client-device']
       }});
       if(!r || b64(r.rawId) !== c.webauthnId) throw new Error('Llave inesperada');
       // Se comprueba que la respuesta corresponde a ESTE reto, a ESTE origen y que el
@@ -404,14 +428,23 @@
       logSecurityEvent('unlock_success', 'Face ID / Touch ID');
       desbloquear();
     }catch(e){
-      logSecurityEvent('unlock_failure', 'Biometría: ' + ((e && e.name) || 'error'));
-      msg.textContent = 'No se pudo usar Face ID / Touch ID. Usa tu PIN.';
+      // Si el intento automático no se pudo lanzar (el navegador a veces exige un toque)
+      // o la persona lo canceló, no se muestra error: queda el botón y el PIN.
+      if(automatico && e && (e.name === 'NotAllowedError' || e.name === 'AbortError' || e.name === 'SecurityError')){
+        msg.textContent = '';
+      } else {
+        logSecurityEvent('unlock_failure', 'Biometría: ' + ((e && e.name) || 'error'));
+        msg.textContent = 'No se pudo usar Face ID / Touch ID. Usa tu PIN.';
+      }
+    }finally{
+      bioEnCurso = false;
+      bioFin = Date.now();
     }
   }
 
   document.getElementById('lockEntrar').onclick = intentarPin;
   document.getElementById('lockPin').addEventListener('keydown', ev=>{ if(ev.key === 'Enter'){ ev.preventDefault(); intentarPin(); } });
-  document.getElementById('lockBio').onclick = desbloquearConBiometria;
+  document.getElementById('lockBio').onclick = ()=>desbloquearConBiometria();
   document.getElementById('btnLockNow').onclick = ()=>{ bloquear(); };
   document.getElementById('lockOlvide').onclick = ()=>{
     if(!confirm('Si olvidaste el PIN, la única salida es BORRAR todos los datos de Reckly en este dispositivo (cuentas, movimientos, tarjetas y ajustes).\n\nDespués podrás restaurar una copia de seguridad. Tu hoja de Google no se toca.\n\n¿Continuar?')) return;
@@ -434,6 +467,8 @@
       document.documentElement.classList.remove('privacidad');
       const c = leerLock();
       if(c && !bloqueada && ocultaDesde && Date.now() - ocultaDesde >= c.autoMs) bloquear();
+      // Al volver a Reckly bloqueada, Face ID se lanza solo.
+      if(bloqueada) programarBioAuto();
     }
   });
 
@@ -523,7 +558,7 @@
 
   // Si el bloqueo está activo, la app arranca bloqueada (antes de mostrar cualquier dato).
   actualizarLockUI();
-  if(leerLock()) bloquear();
+  if(leerLock()){ bloquear(); programarBioAuto(); }
 
   function sanitizeAutomaticos(items){
     if(!Array.isArray(items)) return [];
@@ -767,10 +802,10 @@
     return { labels: dateList, series };
   }
 
-  // ¿Se oculta el monto de esta cuenta/tarjeta en las gráficas? Sí si el ojo de la
-  // gráfica está cerrado o si esa cuenta/tarjeta tiene su propio ojo cerrado.
-  function ocultaEnGrafica(c){ return !!settings.ocultarGraficas || !!(c && c.oculto); }
-  function ocultaEnGraficaTC(t){ return !!settings.ocultarGraficasTC || !!(t && t.oculto); }
+  // Las gráficas solo obedecen a su propio ojo: ocultar el total o una cuenta en la
+  // pantalla principal no las afecta (y al revés).
+  function ocultaEnGrafica(){ return !!settings.ocultarGraficas; }
+  function ocultaEnGraficaTC(){ return !!settings.ocultarGraficasTC; }
   function renderDonutChart(){
     pintarOjo(document.getElementById('btnEyeGraf'), !!settings.ocultarGraficas);
     if(typeof Chart === 'undefined'){ sinMotorGraficas('donutChart', 'donutEmpty'); return; }
@@ -823,7 +858,7 @@
     canvas.style.display = 'block';
     emptyBox.style.display = 'none';
     const { labels, series } = computeBalanceSeries(lineRangeDays || null);
-    const ejeOculto = data.cuentas.some(ocultaEnGrafica);
+    const ejeOculto = ocultaEnGrafica();
     const displayLabels = labels.map(d => new Date(d+'T00:00:00').toLocaleDateString('es-CO', {day:'2-digit', month:'short'}));
     const datasets = data.cuentas.map((c,i)=>({
       label: c.nombre,
@@ -843,7 +878,7 @@
           tooltip: { callbacks: { label: (ctx)=> ctx.dataset.label + ': ' + (ocultaEnGrafica(data.cuentas[ctx.datasetIndex]) ? '••••' : fmt(ctx.parsed.y)) } }
         },
         scales: {
-          // Si algún monto está oculto, el eje tampoco muestra cifras (delataría los saldos).
+          // Con el ojo de la gráfica cerrado, el eje tampoco muestra cifras (delataría los saldos).
           y: { ticks: { font:{size:10}, callback: (v)=> ejeOculto ? '' : ((v)=> '$'+(Math.abs(v)>=1000000 ? Math.round(v/1000000)+'M' : Math.abs(v)>=1000 ? Math.round(v/1000)+'k' : v))(v) }, grid: { color:'#e4e8f0' } },
           x: { ticks: { font:{size:10}, maxRotation:0, autoSkip:true, maxTicksLimit:6 }, grid: { display:false } }
         }
@@ -1271,7 +1306,7 @@
         listTC.innerHTML = recientesTC.map(m=>{
           const cls = m.tipo==='Pago' ? 'in':'out';
           const sign = m.tipo==='Pago' ? '+':'−';
-          return `<div class="mov-swipe" data-origen="tc" data-id="${escapeHtml(m.id)}"><button class="mov-del" tabindex="-1" aria-label="Eliminar movimiento"><span>🗑 Eliminar</span><span>Eliminar 🗑</span></button><div class="mov-item" role="button" tabindex="0">
+          return `<div class="mov-swipe" data-origen="tc" data-id="${escapeHtml(m.id)}"><button class="mov-del" tabindex="-1" aria-label="Eliminar movimiento"><span class="mov-del-lbl">${ICONO_PAPELERA}<span>Eliminar</span></span></button><div class="mov-item" role="button" tabindex="0">
             <div class="mov-icon ${cls}">${m.tipo==='Pago'?'↑':'↓'}</div>
             <div class="mov-mid">
               <div class="mov-desc">${escapeHtml(m.descripcion) || m.tipo}</div>
@@ -1340,7 +1375,7 @@
       list.innerHTML = recientes.map(m=>{
         const cls = m.tipo==='Ingreso' ? 'in':'out';
         const sign = m.tipo==='Ingreso' ? '+':'−';
-        return `<div class="mov-swipe" data-origen="cuenta" data-id="${escapeHtml(m.id)}"><button class="mov-del" tabindex="-1" aria-label="Eliminar movimiento"><span>🗑 Eliminar</span><span>Eliminar 🗑</span></button><div class="mov-item" role="button" tabindex="0">
+        return `<div class="mov-swipe" data-origen="cuenta" data-id="${escapeHtml(m.id)}"><button class="mov-del" tabindex="-1" aria-label="Eliminar movimiento"><span class="mov-del-lbl">${ICONO_PAPELERA}<span>Eliminar</span></span></button><div class="mov-item" role="button" tabindex="0">
           <div class="mov-icon ${cls}">${m.tipo==='Ingreso'?'↑':'↓'}</div>
           <div class="mov-mid">
             <div class="mov-desc">${escapeHtml(m.descripcion) || m.tipo}</div>
@@ -3254,61 +3289,97 @@ showToast(r.mensaje);
   };
 
   // ---------- Deslizar para eliminar ----------
-  // Deslizar un movimiento a la izquierda o a la derecha deja ver el botón rojo
-  // "Eliminar". Con touch-action: pan-y el desplazamiento vertical sigue siendo nativo
-  // y el gesto horizontal no cambia de página. Funciona con dedo y con mouse.
+  // Deslizar un movimiento de derecha a izquierda deja ver el botón rojo "Eliminar".
+  // - El movimiento sigue al dedo cuadro a cuadro (requestAnimationFrame) y, al soltar,
+  //   se acomoda con una animación suave según la distancia y la velocidad del gesto.
+  // - Un deslizamiento largo (más de media fila) pide eliminar de una vez.
+  // - Deslizar a la derecha o tocar fuera cierra el que esté abierto.
+  // Con touch-action: pan-y el desplazamiento vertical de la lista sigue siendo nativo.
   function activarDeslizar(lista){
     if(!lista) return;
-    const ABIERTO = 118, UMBRAL = 56, MAX = 150;
-    let act = null, abierto = null, ultimoArrastre = 0;
-    const mover = (w, x)=>{ w.querySelector('.mov-item').style.transform = x ? `translateX(${x}px)` : ''; };
-    const cerrar = w=>{ if(!w) return; mover(w, 0); w.classList.remove('abierto'); delete w.dataset.offset; if(abierto === w) abierto = null; };
+    const ABIERTO = 96;                 // ancho del botón rojo cuando queda abierto
+    const CURVA = 'transform .32s cubic-bezier(.22,.9,.3,1)';
+    let act = null, abierto = null, ultimoArrastre = 0, raf = 0;
+    const itemDe = w => w.querySelector('.mov-item');
+    function pintar(w, x, animar){
+      const item = itemDe(w);
+      if(!item) return;
+      item.style.transition = animar ? CURVA : 'none';
+      item.style.transform = x ? `translate3d(${x}px,0,0)` : '';
+      w.style.setProperty('--p', String(Math.min(1, Math.max(0, -x / ABIERTO))));
+      w.classList.toggle('completo', -x > (w.clientWidth || 300) * 0.55);
+    }
+    function cerrar(w){
+      if(!w) return;
+      pintar(w, 0, true);
+      w.classList.remove('abierto', 'completo');
+      w.classList.add('cerrando');
+      setTimeout(()=>w.classList.remove('cerrando'), 340);
+      delete w.dataset.offset;
+      if(abierto === w) abierto = null;
+    }
+    function abrir(w){
+      pintar(w, -ABIERTO, true);
+      w.classList.add('abierto');
+      w.dataset.offset = String(-ABIERTO);
+      abierto = w;
+    }
+    function borrar(w){
+      pintar(w, -(w.clientWidth || 300), true);
+      setTimeout(()=>{
+        if(eliminarMovimiento(w.dataset.origen, w.dataset.id)) abierto = null; else cerrar(w);
+      }, 230);
+    }
     lista.addEventListener('pointerdown', ev=>{
       const item = ev.target.closest('.mov-item');
-      if(!item || ev.button > 0) return;
+      if(!item || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
       const w = item.parentElement;
       if(abierto && abierto !== w) cerrar(abierto);
-      act = { w, item, x0: ev.clientX, y0: ev.clientY, dx: 0, base: Number(w.dataset.offset) || 0, horizontal: null, pid: ev.pointerId };
+      act = { w, item, x0: ev.clientX, y0: ev.clientY, base: Number(w.dataset.offset) || 0, x: Number(w.dataset.offset) || 0,
+              horizontal: null, pid: ev.pointerId, vx: 0, lastX: ev.clientX, lastT: ev.timeStamp };
     });
     lista.addEventListener('pointermove', ev=>{
       if(!act || ev.pointerId !== act.pid) return;
       const dx = ev.clientX - act.x0, dy = ev.clientY - act.y0;
       if(act.horizontal === null){
-        if(Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-        act.horizontal = Math.abs(dx) > Math.abs(dy);
-        if(!act.horizontal){ act = null; return; }
+        if(Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+        act.horizontal = Math.abs(dx) > Math.abs(dy) * 1.2;
+        // Solo hacia la izquierda; hacia la derecha únicamente para cerrar uno abierto.
+        if(!act.horizontal || (dx > 0 && !act.base)){ act = null; return; }
         act.w.classList.add('arrastrando');
         try{ act.item.setPointerCapture(ev.pointerId); }catch(e){}
       }
-      act.dx = dx;
-      mover(act.w, Math.max(-MAX, Math.min(MAX, act.base + dx)));
+      const dt = ev.timeStamp - act.lastT;
+      if(dt > 0) act.vx = 0.7 * ((ev.clientX - act.lastX) / dt) + 0.3 * act.vx;
+      act.lastX = ev.clientX; act.lastT = ev.timeStamp;
+      const ancho = act.w.clientWidth || 300;
+      act.x = Math.max(-ancho, Math.min(0, act.base + dx));
+      if(!raf) raf = requestAnimationFrame(()=>{ raf = 0; if(act && act.horizontal) pintar(act.w, act.x, false); });
     });
     const soltar = ev=>{
       if(!act || ev.pointerId !== act.pid) return;
       const a = act; act = null;
+      if(raf){ cancelAnimationFrame(raf); raf = 0; }
       a.w.classList.remove('arrastrando');
       if(!a.horizontal) return;
       ultimoArrastre = Date.now();
-      const x = a.base + a.dx;
-      if(Math.abs(x) > UMBRAL){
-        const off = x > 0 ? ABIERTO : -ABIERTO;
-        a.w.dataset.offset = String(off);
-        a.w.classList.add('abierto');
-        mover(a.w, off);
-        abierto = a.w;
-      } else {
-        cerrar(a.w);
-      }
+      const ancho = a.w.clientWidth || 300;
+      if(ev.type === 'pointercancel'){ if(a.base) abrir(a.w); else cerrar(a.w); return; }
+      // Eliminar de una vez solo con un deslizamiento largo (más de media fila); uno rápido pero corto solo abre el botón.
+      if(-a.x > ancho * 0.55){ borrar(a.w); return; }
+      if(a.vx > 0.3) { cerrar(a.w); return; }
+      if(a.vx < -0.3 || -a.x > ABIERTO * 0.45) abrir(a.w); else cerrar(a.w);
     };
     lista.addEventListener('pointerup', soltar);
     lista.addEventListener('pointercancel', soltar);
+    // En el iPhone, una vez que el gesto es horizontal, la página no debe moverse.
+    lista.addEventListener('touchmove', ev=>{ if(act && act.horizontal) ev.preventDefault(); }, { passive: false });
+    // Tocar en cualquier otro lugar cierra el que esté abierto.
+    document.addEventListener('pointerdown', ev=>{ if(abierto && !abierto.contains(ev.target)) cerrar(abierto); }, true);
     lista.addEventListener('click', ev=>{
       const w = ev.target.closest('.mov-swipe');
       if(!w) return;
-      if(ev.target.closest('.mov-del')){
-        if(eliminarMovimiento(w.dataset.origen, w.dataset.id)) abierto = null; else cerrar(w);
-        return;
-      }
+      if(ev.target.closest('.mov-del')){ borrar(w); return; }
       if(Date.now() - ultimoArrastre < 350) return; // fue un arrastre, no un toque
       if(w.classList.contains('abierto')){ cerrar(w); return; }
       abrirDetalleMovimiento(w.dataset.origen, w.dataset.id);
@@ -3320,8 +3391,7 @@ showToast(r.mensaje);
       ev.preventDefault();
       abrirDetalleMovimiento(w.dataset.origen, w.dataset.id);
     });
-  }
-  activarDeslizar(document.getElementById('movList'));
+  }  activarDeslizar(document.getElementById('movList'));
   activarDeslizar(document.getElementById('movListTC'));
 
   // ---------- Google Sheets ----------

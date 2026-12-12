@@ -142,10 +142,13 @@
   .mov-amt{font-size:13.5px; font-weight:700; flex-shrink:0;}
   .mov-amt.in{color:var(--up);} .mov-amt.out{color:var(--down);}
   .mov-swipe{position:relative; border-radius:14px; overflow:hidden;}
-  .mov-swipe .mov-item{position:relative; z-index:1; touch-action:pan-y; user-select:none; -webkit-user-select:none; cursor:pointer; transition:transform .22s ease;}
+  .mov-swipe .mov-item{position:relative; z-index:1; touch-action:pan-y; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; cursor:pointer; will-change:transform;}
   .mov-swipe.arrastrando .mov-item{transition:none;}
-  .mov-del{position:absolute; inset:1px; border:none; border-radius:13px; background:var(--down); color:#fff; font-size:12.5px; font-weight:700; display:flex; align-items:center; justify-content:space-between; padding:0 14px; cursor:pointer; visibility:hidden; white-space:nowrap;}
-  .mov-swipe.arrastrando .mov-del, .mov-swipe.abierto .mov-del{visibility:visible;}
+  .mov-del{position:absolute; inset:1px; border:none; border-radius:13px; background:var(--down); color:#fff; font-size:11.5px; font-weight:700; display:flex; align-items:center; justify-content:flex-end; padding:0 24px 0 14px; cursor:pointer; visibility:hidden; white-space:nowrap; font-family:inherit; transition:background-color .15s ease;}
+  .mov-del-lbl{display:flex; flex-direction:column; align-items:center; gap:3px; opacity:var(--p, 0); transform:scale(calc(.75 + .25 * var(--p, 0)));}
+  .mov-del-lbl svg{width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round;}
+  .mov-swipe.completo .mov-del{background:#a8322b;}
+  .mov-swipe.arrastrando .mov-del, .mov-swipe.abierto .mov-del, .mov-swipe.cerrando .mov-del{visibility:visible;}
   .det-monto{font-size:28px; font-weight:800; margin:-4px 0 14px;}
   .det-monto.in{color:var(--up);} .det-monto.out{color:var(--down);}
   .det-filas{background:var(--card); border:1px solid var(--line); border-radius:12px; padding:2px 12px;}
@@ -514,7 +517,7 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div id="appBuild" data-build="2026-12-11-19" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-19</div>
+    <div id="appBuild" data-build="2026-12-11-22" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-22</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>
@@ -1055,6 +1058,6 @@
 
 <!-- "?v=" con la versión: cuando hay una versión nueva, el navegador descarga el app.js nuevo
      en lugar de usar el guardado en caché. Debe coincidir con data-build de #appBuild. -->
-<script src="app.js?v=2026-12-11-19"></script>
+<script src="app.js?v=2026-12-11-22"></script>
 </body>
 </html>
