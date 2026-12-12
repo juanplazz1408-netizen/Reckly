@@ -657,7 +657,7 @@
   // "__proto__"/"constructor"/"prototype" ni claves desconocidas — evita
   // contaminación del prototipo si algún día esta clave se escribe desde
   // fuera del propio código (defensa en profundidad).
-  const SETTINGS_ALLOWED_KEYS = ['bandejaPorAutorizar','rendHash','clientId','sheetId','ocultar','ocultarTC','ocultarGraficas','ocultarGraficasTC','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen','atajoScriptId','atajoDeploymentId'];
+  const SETTINGS_ALLOWED_KEYS = ['bandejaPorAutorizar','rendHash','clientId','sheetId','ocultar','ocultarTC','ocultarGraficas','ocultarGraficasTC','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen','atajoScriptId','atajoDeploymentId','atajoLigada'];
   const SHEET_ID_RE = /^[A-Za-z0-9_-]{20,100}$/;
   function safeMergeSettings(target, parsed){
     if(!parsed || typeof parsed !== 'object') return target;
@@ -683,6 +683,8 @@
     target.atajoUrl = /^https:\/\/script\.google\.com\/(?:a\/macros\/[A-Za-z0-9.-]{1,100}\/|macros\/)s\/[A-Za-z0-9_-]{20,200}\/exec$/.test(target.atajoUrl || '') ? target.atajoUrl : '';
     target.atajoScriptId = /^[A-Za-z0-9_-]{20,120}$/.test(target.atajoScriptId || '') ? target.atajoScriptId : '';
     target.atajoDeploymentId = /^[A-Za-z0-9_-]{20,200}$/.test(target.atajoDeploymentId || '') ? target.atajoDeploymentId : '';
+    // true = la bandeja vive dentro de la hoja de Reckly (permiso solo sobre esa hoja).
+    target.atajoLigada = !!target.atajoLigada && !!target.atajoScriptId;
     target.atajoClave = /^[a-f0-9]{48}$/.test(target.atajoClave || '') ? target.atajoClave : '';
     target.atajoCuentasHash = /^[a-z0-9]{1,16}$/.test(target.atajoCuentasHash || '') ? target.atajoCuentasHash : '';
     target.bandejaPorAutorizar = !!target.bandejaPorAutorizar;
@@ -2157,7 +2159,9 @@ function procesarRend_() {
 
 // Agrega una fila a "Saldos" y actualiza el saldo total de "Resumen".
 function escribirHoja_(r, pend) {
-  const libro = SpreadsheetApp.openById(r.sheetId);
+  // Bandeja dentro de la hoja de Reckly: su hoja es la activa (permiso solo sobre ella).
+  // Bandejas sueltas de versiones anteriores: se abre por su id.
+  const libro = SpreadsheetApp.getActiveSpreadsheet() || SpreadsheetApp.openById(r.sheetId);
   const hoja = libro.getSheetByName('Saldos');
   if (!hoja) throw new Error('No se encontró la pestaña Saldos');
   let max = 1;
@@ -2497,7 +2501,7 @@ function salida_(obj) {
     return { tipo: 'otro', texto: m };
   }
 
-  function manifiestoBandeja(){
+  function manifiestoBandeja(ligada){
     return JSON.stringify(Object.assign({
       timeZone: 'America/Bogota',
       runtimeVersion: 'V8',
@@ -2505,7 +2509,10 @@ function salida_(obj) {
       webapp: { access: 'ANYONE_ANONYMOUS', executeAs: 'USER_DEPLOYING' }
     }, {
       // Intereses de cada noche: editar la hoja de Reckly y ejecutarse sola a medianoche.
-      oauthScopes: ['https://www.googleapis.com/auth/spreadsheets', 'https://www.googleapis.com/auth/script.scriptapp']
+      // Dentro de la hoja basta con 'spreadsheets.currentonly': Google solo pide acceso a
+      // ESA hoja. Las bandejas sueltas (versiones anteriores) conservan su permiso de siempre.
+      oauthScopes: [ligada ? 'https://www.googleapis.com/auth/spreadsheets.currentonly' : 'https://www.googleapis.com/auth/spreadsheets',
+        'https://www.googleapis.com/auth/script.scriptapp']
     }), null, 2);
   }
 
@@ -2517,20 +2524,35 @@ function salida_(obj) {
     let scriptId = settings.atajoScriptId;
     if(!scriptId){
       avance('Creando tu bandeja…');
-      const p = await apiScript(token, 'POST', 'projects', { title: 'Reckly · Bandeja de botones rápidos' });
+      const titulo = 'Reckly · Bandeja de botones rápidos';
+      let p = null, ligada = false;
+      // Se crea dentro de la hoja de Reckly (si ya existe): así el permiso que Google pide
+      // es solo sobre esa hoja y no sobre todas tus hojas de cálculo.
+      if(SHEET_ID_RE.test(settings.sheetId || '')){
+        try{
+          p = await apiScript(token, 'POST', 'projects', { title: titulo, parentId: settings.sheetId });
+          ligada = true;
+        }catch(e){
+          // La API apagada se informa igual que antes; otro error (p. ej. la hoja ya no
+          // existe) no impide crear la bandeja suelta.
+          if(e.status === 401 || /has not been used|SERVICE_DISABLED|is disabled|accessNotConfigured|User has not enabled/i.test(String(e.message || ''))) throw e;
+          p = null;
+        }
+      }
+      if(!p) p = await apiScript(token, 'POST', 'projects', { title: titulo });
       if(!/^[A-Za-z0-9_-]{20,120}$/.test(String(p.scriptId || ''))) throw new Error('Google no devolvió un proyecto válido');
       scriptId = p.scriptId;
-      settings.atajoScriptId = scriptId; saveSettingsLS();
+      settings.atajoScriptId = scriptId; settings.atajoLigada = ligada; saveSettingsLS();
     }
     // 2) Código + manifiesto (reemplaza todo el contenido del proyecto).
     avance('Subiendo el código…');
     try{
       await apiScript(token, 'PUT', 'projects/' + scriptId + '/content', { files: [
-        { name: 'appsscript', type: 'JSON', source: manifiestoBandeja() },
+        { name: 'appsscript', type: 'JSON', source: manifiestoBandeja(!!settings.atajoLigada) },
         { name: 'Bandeja', type: 'SERVER_JS', source: codigoBandeja(clave) }
       ] });
     }catch(e){
-      if(e.status === 404){ settings.atajoScriptId = ''; settings.atajoDeploymentId = ''; saveSettingsLS(); }
+      if(e.status === 404){ settings.atajoScriptId = ''; settings.atajoDeploymentId = ''; settings.atajoLigada = false; saveSettingsLS(); }
       throw e;
     }
     // 3) Versión
@@ -2595,7 +2617,11 @@ function salida_(obj) {
     acc.disabled = false;
     if(paso === 'api'){
       acc.textContent = '1. Abrir el interruptor de Google'; acc.style.display = 'flex'; acc.dataset.accion = 'api';
-      sec.textContent = '2. Ya lo activé, continuar'; sec.style.display = 'flex'; sec.dataset.accion = 'reintentar';
+      sec.textContent = '2. Ya lo activé, continuar'; sec.style.display = 'flex'; sec.dataset.accion = 'continuar';
+    } else if(paso === 'continuar'){
+      // De vuelta del interruptor: un solo toque crea la bandeja y abre su ventana de permisos.
+      acc.textContent = 'Continuar'; acc.style.display = 'flex'; acc.dataset.accion = 'continuar';
+      sec.textContent = 'Abrir el interruptor otra vez'; sec.style.display = 'flex'; sec.dataset.accion = 'api';
     } else if(paso === 'autorizar'){
       acc.textContent = '🔑 Autorizar en Google'; acc.style.display = 'flex'; acc.dataset.accion = 'autorizar';
     } else if(paso === 'listo'){
@@ -2606,7 +2632,11 @@ function salida_(obj) {
     cerrar.textContent = paso === 'listo' ? 'Listo' : 'Más tarde';
     document.getElementById('inicioPaso').textContent = paso;
   }
-  function instalarInicio(tokenP){
+  // ventana: una ventana abierta de antemano dentro del toque del usuario (el navegador
+  // no deja abrirla después de esperar). Cuando la bandeja está lista se lleva ahí a la
+  // pantalla de permisos de Google, sin otro toque. Si no se pudo abrir, queda el botón.
+  function cerrarVentana(v){ try{ if(v && !v.closed) v.close(); }catch(e){} }
+  function instalarInicio(tokenP, ventana){
     pintarInicio('instalando', 'Preparando tus botones rápidos y los intereses de cada noche…');
     const prog = document.getElementById('inicioProgreso');
     return tokenP.then(token=> instalarBandeja(token, txt=>{ prog.textContent = txt; }))
@@ -2614,13 +2644,24 @@ function salida_(obj) {
         logSecurityEvent('atajo_configurado', 'Bandeja instalada al conectar Google' + (res.autorizar ? ' (falta autorizar)' : ''));
         renderAtajoEstado();
         if(res.autorizar){
-          pintarInicio('autorizar', 'Falta un último toque: Google pide que apruebes los permisos de tu bandeja (escribir los intereses en tu hoja y ejecutarse sola cada medianoche). Es una sola vez.');
+          let abierta = false;
+          try{
+            if(ventana && !ventana.closed && ATAJO_URL_RE.test(settings.atajoUrl || '')){ ventana.location.href = settings.atajoUrl; abierta = true; }
+          }catch(e){}
+          if(abierta){
+            pintarInicio('autorizar', 'Se abrió la ventana de Google: elige tu cuenta y toca \"Permitir\". Si sale \"Google no verificó esta app\", toca \"Configuración avanzada\" › \"Ir a Reckly\" (es normal: la bandeja es tuya). Luego vuelve a Reckly. Si no la ves, toca el botón.');
+          } else {
+            cerrarVentana(ventana);
+            pintarInicio('autorizar', 'Falta un último toque: Google pide que apruebes los permisos de tu bandeja (escribir los intereses en tu hoja y ejecutarse sola cada medianoche). Es una sola vez.');
+          }
         } else {
+          cerrarVentana(ventana);
           pintarInicio('listo', '✅ Todo listo: tus botones rápidos y los intereses de cada noche están activos.');
           importarBandeja({ forzar: true, silencioso: true });
         }
       })
       .catch(e=>{
+        cerrarVentana(ventana);
         const x = explicarErrorInstalacion(e);
         logSecurityEvent('atajo_bandeja_error', 'Instalación inicial: ' + errorTexto(e));
         if(x.tipo === 'usuario') pintarInicio('api', 'Falta encender un interruptor de Google (una sola vez por cuenta): "API de Google Apps Script". Tócalo abajo, enciéndelo y vuelve aquí.');
@@ -2636,11 +2677,33 @@ function salida_(obj) {
   document.getElementById('btnInicioAccion').onclick = e=>{
     const a = e.currentTarget.dataset.accion;
     if(a === 'api'){ window.open(URL_AJUSTE_USUARIO, '_blank', 'noopener'); return; }
+    if(a === 'continuar'){ continuarInicio(); return; }
     if(a === 'autorizar'){ abrirAutorizacionBandeja('inicioProgreso'); return; }
     if(a === 'atajo'){ toggleOverlay('overlayInicio', false); abrirAtajo(); }
   };
-  document.getElementById('btnInicioSecundario').onclick = ()=>{
-    // El permiso (si venció) se pide dentro del toque para que el navegador abra la ventana.
+  // Crea la bandeja y, en el mismo toque, deja abierta la ventana donde Google pedirá
+  // aprobarla. Si el permiso para crearla venció, hay que pedirlo primero (esa ventana de
+  // Google usa el toque) y la aprobación queda con su botón, como antes.
+  function continuarInicio(){
+    if(tokenScript && tokenScript.vence > Date.now() + 60000){
+      let v = null;
+      try{
+        v = window.open('', '_blank');
+        if(v){
+          v.opener = null; // la página de Google no podrá tocar a Reckly
+          try{ v.document.title = 'Reckly'; v.document.body.textContent = 'Preparando tu bandeja… En unos segundos aparece la ventana de Google para aprobarla.'; }catch(e){}
+        }
+      }catch(e){ v = null; }
+      instalarInicio(Promise.resolve(tokenScript.token), v);
+    } else {
+      instalarInicio(pedirTokenScript());
+    }
+  }
+  document.getElementById('btnInicioSecundario').onclick = e=>{
+    const a = e.currentTarget.dataset.accion;
+    if(a === 'api'){ window.open(URL_AJUSTE_USUARIO, '_blank', 'noopener'); return; }
+    if(a === 'continuar'){ continuarInicio(); return; }
+    // Reintentar tras un error: el permiso (si venció) se pide dentro del toque.
     instalarInicio(pedirTokenScript());
   };
   document.getElementById('closeInicio').onclick = ()=>{
@@ -2816,9 +2879,10 @@ function salida_(obj) {
         }), 1200);
         return;
       }
-      // De vuelta del interruptor de la API: se reintenta sola si el permiso sigue vigente.
-      if(paso === 'api' && tokenScript && tokenScript.vence > Date.now() + 60000){
-        setTimeout(()=>instalarInicio(Promise.resolve(tokenScript.token)), 800);
+      // De vuelta del interruptor de la API: queda un solo botón, Continuar, que crea la
+      // bandeja y abre de una vez la ventana de Google para aprobarla.
+      if(paso === 'api'){
+        pintarInicio('continuar', '¿Ya encendiste el interruptor? Toca \"Continuar\": Reckly crea tu bandeja y abre la ventana de Google para aprobarla (es el último paso).');
         return;
       }
     }
@@ -4752,6 +4816,9 @@ showToast(r.mensaje);
   const ENCABEZADO_MOV = ['Fecha','Tipo','Monto','Cuenta','Descripción','Categoría','ID'];
 
   function olvidarHoja(){
+    // Una bandeja que vivía dentro de la hoja desaparece con ella: la próxima vez que se
+    // active se crea de nuevo dentro de la hoja nueva.
+    if(settings.atajoLigada){ settings.atajoScriptId = ''; settings.atajoDeploymentId = ''; settings.atajoLigada = false; }
     settings.sheetId = '';
     settings.columnMap = {};
     settings.gridMov = undefined;
