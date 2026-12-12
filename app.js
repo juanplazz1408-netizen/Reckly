@@ -686,6 +686,8 @@
     const el = document.getElementById(id);
     el.addEventListener('input', ()=>{ el.value = formatearTasa(el.value); });
   });
+  // Muestra un monto guardado (p. ej. 3763.92) en el formato de los campos (3.763,92).
+  function montoAInput(n){ n = Number(n); return n > 0 ? formatearMonto(String(redondear2(n)).replace('.', ',')) : ''; }
   attachCurrencyInput(document.getElementById('inCuentaSaldo'));
   attachCurrencyInput(document.getElementById('inMovMonto'));
   attachCurrencyInput(document.getElementById('inAutoMonto'));
@@ -1181,6 +1183,7 @@
   }
 
   // ---------- Render ----------
+  let suprimirClickReorden = false; // true justo después de soltar una cuenta arrastrada
   // Cada saldo se oculta por separado: el ojo del total solo oculta el total, y el ojo de
   // cada cuenta o tarjeta solo oculta esa cuenta o tarjeta (y los montos de sus movimientos).
   function montoOculto(origen, m){
@@ -1201,7 +1204,8 @@
       const color = safeColor(t.color);
       const cupo = cupoDisponible(t.nombre);
       const el = document.createElement('div');
-      el.className = 'cuenta-card' + (t.incluirTotal ? '' : ' excluded');
+      el.className = 'cuenta-card';
+      el.dataset.id = t.id;
       if(color){
         el.style.background = color + '17';
         el.style.borderColor = color + '55';
@@ -1214,7 +1218,7 @@
         <div class="nombre">${escapeHtml(t.nombre)}</div>
         <div class="saldo num" style="color:${cupo<0?'var(--down)':'var(--ink)'}">${oculto?'••••':fmt(cupo)}</div>
       `;
-      el.onclick = ()=>openEditTarjeta(t.id);
+      el.onclick = ()=>{ if(!suprimirClickReorden) openEditTarjeta(t.id); };
       el.querySelector('.cuenta-eye').onclick = (ev)=>{
         ev.stopPropagation();
         const tt = data.tarjetas.find(x=>x.id===t.id);
@@ -1270,7 +1274,8 @@
       const oculto = !!c.oculto;
       const color = safeColor(c.color);
       const el = document.createElement('div');
-      el.className = 'cuenta-card' + (c.incluirTotal ? '' : ' excluded');
+      el.className = 'cuenta-card';
+      el.dataset.id = c.id;
       if(color){
         el.style.background = color + '17';
         el.style.borderColor = color + '55';
@@ -1284,7 +1289,7 @@
         <div class="saldo num" style="color:${s<0?'var(--down)':'var(--ink)'}">${oculto?'••••':fmt(s)}</div>
         ${c.rendimiento?'<span class="badge">'+escapeHtml(mostrarTasa(c.rendimiento.ea) || '0')+'% EA</span>':''}
       `;
-      el.onclick = ()=>openEditCuenta(c.id);
+      el.onclick = ()=>{ if(!suprimirClickReorden) openEditCuenta(c.id); };
       el.querySelector('.cuenta-eye').onclick = (ev)=>{
         ev.stopPropagation();
         const cc = data.cuentas.find(x=>x.id===c.id);
@@ -1402,6 +1407,86 @@
       showToast('Detalle copiado');
     }catch(e){ showToast('No se pudo copiar, selecciona el texto manualmente'); }
   };
+
+  // ---------- Reordenar cuentas y tarjetas ----------
+  // (suprimirClickReorden se declara arriba de render(), que lo usa.)
+  // Mantener presionada una cuenta (≈0,4 s) la "levanta"; al arrastrarla, las demás se
+  // reacomodan (arriba, abajo, a un lado o al otro). Al soltarla se guarda el nuevo orden.
+  // Un toque normal sigue abriendo la cuenta, y desplazar la pantalla sigue funcionando
+  // porque si el dedo se mueve antes de tiempo no se activa el arrastre.
+  function activarReordenar(grid, obtenerLista, asignarLista){
+    if(!grid) return;
+    const ESPERA = 380, TOLERANCIA = 8;
+    let timer = null, inicio = null, drag = null;
+    const esCard = el => el && el.parentNode === grid && el.classList.contains('cuenta-card') && !el.classList.contains('add');
+    function cancelarEspera(){ if(timer){ clearTimeout(timer); timer = null; } }
+    function posicionar(x, y){
+      const el = drag.el;
+      el.style.transform = 'none';
+      const r = el.getBoundingClientRect();
+      el.style.transform = `translate(${x - drag.offX - r.left}px, ${y - drag.offY - r.top}px) scale(1.04)`;
+    }
+    grid.addEventListener('pointerdown', e=>{
+      if(e.pointerType === 'mouse' && e.button !== 0) return;
+      const card = e.target.closest('.cuenta-card');
+      if(!esCard(card) || e.target.closest('.cuenta-eye')) return;
+      cancelarEspera();
+      inicio = { x: e.clientX, y: e.clientY, id: e.pointerId };
+      timer = setTimeout(()=>{
+        timer = null;
+        if(!inicio) return;
+        const r = card.getBoundingClientRect();
+        drag = { el: card, offX: inicio.x - r.left, offY: inicio.y - r.top, cambio: false };
+        card.classList.add('arrastrando');
+        grid.classList.add('reordenando');
+        posicionar(inicio.x, inicio.y);
+        if(navigator.vibrate) navigator.vibrate(12);
+      }, ESPERA);
+    });
+    window.addEventListener('pointermove', e=>{
+      if(!inicio || e.pointerId !== inicio.id) return;
+      if(!drag){
+        // Se movió antes de tiempo: es un desplazamiento normal, no un arrastre.
+        if(Math.abs(e.clientX - inicio.x) > TOLERANCIA || Math.abs(e.clientY - inicio.y) > TOLERANCIA){ cancelarEspera(); inicio = null; }
+        return;
+      }
+      e.preventDefault();
+      const bajo = document.elementFromPoint(e.clientX, e.clientY);
+      const destino = bajo && bajo.closest('.cuenta-card');
+      if(esCard(destino) && destino !== drag.el){
+        const cards = [...grid.children].filter(esCard);
+        if(cards.indexOf(drag.el) < cards.indexOf(destino)) destino.after(drag.el); else destino.before(drag.el);
+        drag.cambio = true;
+      }
+      posicionar(e.clientX, e.clientY);
+    }, { passive: false });
+    function terminar(e){
+      if(!inicio || (e && e.pointerId !== inicio.id)) return;
+      cancelarEspera();
+      inicio = null;
+      if(!drag) return;
+      const { el, cambio } = drag;
+      drag = null;
+      el.classList.remove('arrastrando');
+      el.style.transform = '';
+      grid.classList.remove('reordenando');
+      // El "click" que llega al soltar no debe abrir la cuenta.
+      suprimirClickReorden = true;
+      setTimeout(()=>{ suprimirClickReorden = false; }, 350);
+      if(!cambio) return;
+      const lista = obtenerLista();
+      const nueva = [...grid.children].filter(esCard).map(c=>lista.find(x=>x.id === c.dataset.id)).filter(Boolean);
+      if(nueva.length === lista.length){ asignarLista(nueva); save(); render(); }
+    }
+    window.addEventListener('pointerup', terminar);
+    window.addEventListener('pointercancel', terminar);
+    // En el iPhone, mientras se arrastra, la página no debe desplazarse.
+    grid.addEventListener('touchmove', e=>{ if(drag) e.preventDefault(); }, { passive: false });
+    grid.addEventListener('click', e=>{ if(suprimirClickReorden){ e.stopPropagation(); e.preventDefault(); } }, true);
+    grid.addEventListener('contextmenu', e=>{ if(drag || timer) e.preventDefault(); });
+  }
+  activarReordenar(document.getElementById('cuentasGrid'), ()=>data.cuentas, l=>{ data.cuentas = l; });
+  activarReordenar(document.getElementById('tarjetasGrid'), ()=>data.tarjetas, l=>{ data.tarjetas = l; });
 
   // ---------- Ojo global ----------
   document.getElementById('btnEye').onclick = ()=>{
@@ -2648,6 +2733,7 @@ showToast(r.mensaje);
     editingCuentaId = null;
     document.getElementById('cuentaTitulo').textContent = 'Agregar cuenta';
     document.getElementById('fieldSaldoInicial').style.display = 'block';
+    document.getElementById('notaSaldoInicial').style.display = 'none';
     document.getElementById('deleteRow').style.display = 'none';
     resetCuentaForm();
     toggleOverlay('overlayCuenta', true);
@@ -2657,7 +2743,10 @@ showToast(r.mensaje);
     if(!c) return;
     editingCuentaId = id;
     document.getElementById('cuentaTitulo').textContent = 'Editar cuenta';
-    document.getElementById('fieldSaldoInicial').style.display = 'none';
+    // El saldo inicial también se puede corregir al editar.
+    document.getElementById('fieldSaldoInicial').style.display = 'block';
+    document.getElementById('notaSaldoInicial').style.display = 'block';
+    document.getElementById('inCuentaSaldo').value = montoAInput(c.saldoBase);
     document.getElementById('deleteRow').style.display = 'flex';
     document.getElementById('inCuentaNombre').value = c.nombre;
     selectedEmoji = c.emoji || ''; selectedColor = c.color || '';
@@ -2706,6 +2795,7 @@ showToast(r.mensaje);
       const oldNombre = c.nombre;
       const teniaRend = !!c.rendimiento;
       c.nombre = nombre;
+      c.saldoBase = currencyValue(document.getElementById('inCuentaSaldo'));
       c.incluirTotal = incluirTotal;
       c.emoji = selectedEmoji; c.color = selectedColor;
       c.rendimiento = tieneRend ? {ea: ea} : null;
@@ -2782,7 +2872,8 @@ showToast(r.mensaje);
     if(!t) return;
     editingTarjetaId = id;
     document.getElementById('tarjetaTitulo').textContent = 'Editar tarjeta';
-    document.getElementById('fieldCupoInicial').style.display = 'none';
+    document.getElementById('fieldCupoInicial').style.display = 'block';
+    document.getElementById('inTarjetaCupo').value = montoAInput(t.cupoInicial);
     document.getElementById('deleteRowTC').style.display = 'flex';
     document.getElementById('inTarjetaNombre').value = t.nombre;
     selectedEmoji = t.emoji || ''; selectedColor = t.color || '';
@@ -2805,6 +2896,7 @@ showToast(r.mensaje);
       if(data.tarjetas.some(o=>o.id!==editingTarjetaId && o.nombre.toLowerCase()===nombre.toLowerCase())){ showToast('Ya existe otra tarjeta con ese nombre'); return; }
       const oldNombre = t.nombre;
       t.nombre = nombre;
+      t.cupoInicial = currencyValue(document.getElementById('inTarjetaCupo'));
       t.incluirTotal = incluirTotal;
       t.emoji = selectedEmoji; t.color = selectedColor;
       if(oldNombre !== nombre){

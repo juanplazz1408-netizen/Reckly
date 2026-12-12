@@ -115,7 +115,10 @@
     display:flex; flex-direction:column; gap:7px; cursor:pointer; position:relative;
     box-shadow:0 1px 3px rgba(21,34,56,.05); transition:background .15s, border-color .15s;
   }
-  .cuenta-card.excluded{opacity:.5;}
+  /* Las tarjetas se ven igual sumen o no al total. Se pueden reordenar manteniéndolas presionadas. */
+  .cuenta-card{-webkit-user-select:none; user-select:none; -webkit-touch-callout:none;}
+  .cuenta-card.arrastrando{position:relative; z-index:20; pointer-events:none; box-shadow:0 16px 32px rgba(21,34,56,.22); transition:none;}
+  .reordenando .cuenta-card:not(.arrastrando){transition:transform .15s ease;}
   .cuenta-card .crow{display:flex; align-items:center; justify-content:space-between;}
   .cuenta-badge{width:28px; height:28px; border-radius:9px; display:flex; align-items:center; justify-content:center; font-size:14.5px; flex-shrink:0;}
   .cuenta-eye{width:30px; height:30px; padding:0; border-radius:9px; border:none; background:transparent; cursor:pointer; color:var(--ink-soft); opacity:.75; flex-shrink:0; position:relative; z-index:2; pointer-events:auto; display:flex; align-items:center; justify-content:center; transition:background-color .15s ease, opacity .15s ease;}
@@ -510,7 +513,7 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div id="appBuild" data-build="2026-12-11-16" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-16</div>
+    <div id="appBuild" data-build="2026-12-11-17" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-17</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>
@@ -706,6 +709,7 @@
     <div class="field" id="fieldSaldoInicial">
       <label>Saldo inicial</label>
       <input type="text" id="inCuentaSaldo" class="num-input" placeholder="0" inputmode="decimal" autocomplete="off">
+      <div id="notaSaldoInicial" style="display:none; font-size:11px; color:var(--ink-soft); margin-top:6px;">El saldo actual se recalcula con este valor más tus movimientos.</div>
     </div>
     <div class="field">
       <label>Ícono y color (opcional)</label>
@@ -1050,6 +1054,6 @@
 
 <!-- "?v=" con la versión: cuando hay una versión nueva, el navegador descarga el app.js nuevo
      en lugar de usar el guardado en caché. Debe coincidir con data-build de #appBuild. -->
-<script src="app.js?v=2026-12-11-16"></script>
+<script src="app.js?v=2026-12-11-17"></script>
 </body>
 </html>
