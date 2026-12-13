@@ -347,6 +347,9 @@
   .plat-tabs{display:flex; gap:6px; background:var(--line); padding:4px; border-radius:12px; margin:6px 0 14px;}
   .plat-tab{flex:1; border:none; background:transparent; padding:10px; border-radius:9px; font-size:13.5px; font-weight:700; color:var(--ink-soft); cursor:pointer;}
   .plat-tab.active{background:var(--card); color:var(--ink); box-shadow:0 1px 3px rgba(21,34,56,.12);}
+  a.btn{text-decoration:none;}
+  .and-widget{display:flex; justify-content:center; margin:4px 0 10px;}
+  .and-widget img{width:100%; max-width:320px; height:auto; filter:drop-shadow(0 4px 10px rgba(21,34,56,.10));}
   .and-botones{display:flex; justify-content:center; gap:22px; margin:10px 0 4px;}
   .and-botones div{display:flex; flex-direction:column; align-items:center; gap:5px; font-size:11.5px; font-weight:700; color:var(--ink-soft);}
   .and-botones img{width:48px; height:48px; border-radius:50%; box-shadow:0 3px 8px rgba(21,34,56,.18);}
@@ -568,7 +571,7 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div id="appBuild" data-build="2026-12-11-37" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-37</div>
+    <div id="appBuild" data-build="2026-12-11-38" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-38</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>
@@ -715,54 +718,47 @@
       </section>
     </div>
 
-    <!-- Android: botones en la pantalla de inicio, sin instalar ninguna otra app.
-         Usan los accesos directos de la propia Reckly (manifest.json "shortcuts"). -->
+    <!-- Android: la app de Reckly (com.reckly.app) trae un widget y un mosaico de Ajustes
+         rápidos propios. Los botones piden al sistema su ventana de "Agregar". -->
     <div id="panelAndroid" style="display:none;">
-      <section class="paso">
+      <div id="andBandejaLugar" hidden></div>
+      <section class="paso" id="andPasoApp">
         <div class="paso-cab">
           <span class="paso-num" id="andNum1">A</span>
           <div>
-            <div class="paso-titulo">Instala Reckly como app</div>
-            <div class="paso-sub" id="andInstalarTxt">Así aparece con su propio ícono en tu teléfono, y con él tu botón rápido.</div>
+            <div class="paso-titulo">Usa la app de Reckly para Android</div>
+            <div class="paso-sub" id="andAppTxt">El widget y el botón de Ajustes rápidos vienen dentro de la app. Tus datos y tu hoja siguen siendo los mismos.</div>
           </div>
         </div>
-        <button class="btn primary btn-ancho" id="btnInstalarApp" style="display:none;">📲 Instalar Reckly</button>
-        <div class="paso-sub" id="andInstalarManual" style="margin:6px 2px 0; display:none;">En Chrome toca el menú <b>⋮</b> (arriba a la derecha) › <b>Instalar app</b> o <b>Agregar a la pantalla principal</b>.</div>
+        <a class="btn primary btn-ancho" id="lnkDescargarApk" href="reckly-android.apk" download>📲 Descargar la app (APK)</a>
+        <div class="paso-sub" id="andApkNota" style="margin:6px 2px 0;">Ábrela al terminar la descarga. Si Android lo pide, permite <b>instalar apps desconocidas</b> para tu navegador. Después abre Reckly desde su ícono nuevo y vuelve aquí.</div>
       </section>
       <section class="paso">
         <div class="paso-cab">
           <span class="paso-num">B</span>
           <div>
-            <div class="paso-titulo">Pon el botón en tu pantalla de inicio</div>
-            <div class="paso-sub">Sin descargar nada más. Un toque abre el formulario rápido de ingresos y egresos, igual que en el iPhone.</div>
+            <div class="paso-titulo">Widget en tu pantalla de inicio</div>
+            <div class="paso-sub">Dos botones, Egreso e Ingreso, que abren el formulario rápido.</div>
           </div>
         </div>
-        <ol class="mini-pasos grandes">
-          <li><b>Mantén presionado</b> el ícono de Reckly en tu pantalla de inicio.</li>
-          <li>Aparece <b>Registrar movimiento</b>. <b>Mantén presionado</b> ese botón y <b>arrástralo</b> a un espacio libre. ¡Listo!</li>
-        </ol>
-        <div class="and-botones" aria-hidden="true">
-          <div><img src="atajo-registrar-192.png" alt=""><span>Registrar movimiento</span></div>
-        </div>
-        <div class="paso-sub" style="margin:8px 2px 0;">Eliges Egreso o Ingreso, el monto, la cuenta y (si quieres) la categoría. Funciona sin internet: el movimiento se agrega a Reckly en cuanto la abras.</div>
-        <button class="btn ghost btn-ancho" id="btnProbarRapidoAndroid" style="margin-top:8px;">👀 Ver cómo se verá</button>
+        <div class="and-widget" aria-hidden="true"><img src="widget-vista.png" alt=""></div>
+        <a class="btn primary btn-ancho solo-app-android" id="lnkAgregarWidget" href="#">➕ Agregar widget</a>
+        <div class="paso-sub" style="margin:6px 2px 0;">O a mano: mantén presionado un espacio libre de tu pantalla de inicio › <b>Widgets</b> › <b>Reckly</b>.</div>
       </section>
-      <details class="atajo-mas" id="andOpcional">
-        <summary>Opcional: en Ajustes rápidos o en un widget</summary>
-        <div id="andBandejaLugar"></div>
-        <div class="paso-sub" style="margin:8px 2px;">Android solo deja poner botones de una página web en la pantalla de inicio. Para tenerlos en los <b>Ajustes rápidos</b> (deslizando desde arriba) o en un <b>widget</b> hace falta la app gratuita <b>HTTP Shortcuts</b>.</div>
-        <ol class="mini-pasos grandes requiere-bandeja">
-          <li>Instala HTTP Shortcuts: <button class="mini-copy" id="btnAndroidPlay">Abrir Google Play ↗</button></li>
-          <li>Vuelve aquí y toca:
-            <button class="btn ghost btn-ancho" id="btnAndroidPreparar" style="margin-top:8px;">⚡ Crear mi botón</button>
-            <a class="btn ghost android-link" id="lnkAndroidImport" href="#" style="display:none;">↗ Abrir en HTTP Shortcuts</a>
-          </li>
-          <li>Toca <b>Abrir en HTTP Shortcuts</b> y acepta la importación.</li>
-          <li><b>Ajustes rápidos:</b> desliza dos veces desde arriba › ✏️ <b>Editar</b> › arrastra el mosaico de HTTP Shortcuts. <b>Widget:</b> mantén presionada la pantalla de inicio › <b>Widgets</b> › HTTP Shortcuts.</li>
-        </ol>
-      </details>
-    </div>
-    <div class="sheet-actions">
+      <section class="paso">
+        <div class="paso-cab">
+          <span class="paso-num">C</span>
+          <div>
+            <div class="paso-titulo">Botón en Ajustes rápidos</div>
+            <div class="paso-sub">Baja la barra de notificaciones y toca <b>Reckly</b> para registrar un movimiento.</div>
+          </div>
+        </div>
+        <a class="btn primary btn-ancho solo-app-android" id="lnkAgregarMosaico" href="#">⚡ Agregar a Ajustes rápidos</a>
+        <div class="paso-sub" style="margin:6px 2px 0;">O a mano: baja la barra de notificaciones dos veces, toca el lápiz ✏️ y arrastra <b>Reckly</b> hacia arriba.</div>
+      </section>
+      <div class="paso-sub" style="margin:10px 4px 0;">El formulario rápido funciona sin internet: el movimiento se agrega a Reckly en cuanto la abras.</div>
+      <button class="btn ghost btn-ancho" id="btnProbarRapidoAndroid" style="margin-top:8px;">👀 Ver el formulario rápido</button>
+    </div>    <div class="sheet-actions">
       <button class="btn primary" id="closeAtajo">Listo</button>
     </div>
     <div class="sheet-actions" style="margin-top:6px;">
@@ -1183,6 +1179,6 @@
 
 <!-- "?v=" con la versión: cuando hay una versión nueva, el navegador descarga el app.js nuevo
      en lugar de usar el guardado en caché. Debe coincidir con data-build de #appBuild. -->
-<script src="app.js?v=2026-12-11-37"></script>
+<script src="app.js?v=2026-12-11-38"></script>
 </body>
 </html>

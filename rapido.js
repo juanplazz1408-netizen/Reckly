@@ -96,7 +96,9 @@
   }
   $('tEgreso').onclick = ()=>ponerTipo('Egreso');
   $('tIngreso').onclick = ()=>ponerTipo('Ingreso');
-  ponerTipo('Egreso');
+  // El widget de Android abre ?tipo=Egreso o ?tipo=Ingreso.
+  const tipoInicial = new URLSearchParams(location.search).get('tipo');
+  ponerTipo(tipoInicial === 'Ingreso' ? 'Ingreso' : 'Egreso');
 
   // ---- Monto ----
   $('monto').addEventListener('input', ()=>{ $('monto').value = formatear($('monto').value); $('msg').textContent = ''; });

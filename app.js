@@ -2985,103 +2985,22 @@ function salida_(obj) {
     if(u && u.dia) return '🌙 Intereses en tu hoja al día: ' + fechaCorta(u.dia) + (u.interes > 0 ? ' (+' + fmt(u.interes) + ')' : '') + '.';
     return '🌙 Cada medianoche se sumarán los intereses de tus cuentas en tu hoja.';
   }
-  // ---------- Android: botón automático con HTTP Shortcuts ----------
-  // Android no deja que una app web cree un mosaico de Ajustes rápidos ni un widget.
-  // HTTP Shortcuts (gratis, código abierto, MIT) sí, y permite importar un atajo desde
-  // un enlace. Reckly arma la configuración, la deja en la bandeja bajo un código
-  // aleatorio de un solo uso (caduca en 10 min) y abre HTTP Shortcuts con ese enlace.
-  const HS_PAQUETE = 'ch.rmy.android.http_shortcuts';
-  const HS_PLAY = 'https://play.google.com/store/apps/details?id=' + HS_PAQUETE;
-  const HS_CATEGORIA_ID = 'c6a1e7d2-5b3f-4a8e-9d1c-2f7b8e4a6d90';
-  const HS_ATAJO_ID = '7e3b9c14-8a2d-4f6b-b1e5-0c9d8a7f3e21';
-  function scriptAndroid(){
-    return `// Reckly · Registrar movimiento (creado por Reckly).
-// Contiene la clave privada de tu bandeja: no compartas este atajo.
-const URL_BANDEJA = ${JSON.stringify(settings.atajoUrl)};
-const CLAVE = ${JSON.stringify(settings.atajoClave)};
-
-function llamar(datos) {
-  datos.clave = CLAVE;
-  const r = sendHttpRequest(URL_BANDEJA, {
-    method: 'POST',
-    body: JSON.stringify(datos),
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' }
-  });
-  if (r.status !== 'success' || !r.response) {
-    showToast('❌ No hay conexión con tu bandeja de Reckly. Intenta de nuevo.');
-    abort();
-  }
-  let j = null;
-  try { j = JSON.parse(r.response.body); } catch (e) {}
-  if (!j) { showToast('❌ La bandeja respondió algo inesperado.'); abort(); }
-  if (!j.ok) { showToast(j.mensaje || ('❌ ' + j.error)); abort(); }
-  return j;
-}
-
-const tipo = showSelection(['Egreso', 'Ingreso'], '¿Ingreso o egreso?');
-if (!tipo) abort();
-const cuentas = llamar({ accion: 'cuentas' }).cuentas || [];
-const cuenta = cuentas.length ? showSelection(cuentas, '¿Qué cuenta?') : prompt('Nombre exacto de la cuenta');
-if (!cuenta) abort();
-const monto = promptNumber('¿Monto?');
-if (monto === null || monto === undefined || monto === '') abort();
-const desc = prompt('Descripción (opcional)') || '';
-const r = llamar({ accion: 'agregar', tipo: tipo, cuenta: cuenta, monto: monto, desc: desc });
-showToast(r.mensaje);
-`;
-  }
-  function configAndroid(){
-    // Formato de importación de HTTP Shortcuts (versión 92 del formato, compatible desde la 90).
-    return JSON.stringify({
-      version: 92, compatibilityVersion: 90,
-      categories: [{
-        id: HS_CATEGORIA_ID, name: 'Reckly',
-        shortcuts: [{
-          id: HS_ATAJO_ID,
-          name: 'Registrar movimiento',
-          description: 'Reckly: ingreso o egreso sin abrir la app',
-          executionType: 'scripting',
-          codeOnPrepare: scriptAndroid(),
-          launcherShortcut: true,
-          quickSettingsTileShortcut: true
-        }]
-      }]
-    });
-  }
-  // Paso 1 (botón "Crear el botón"): prepara el enlace. Paso 2: el usuario toca el
-  // enlace que aparece (Android exige un toque directo para abrir otra app).
-  document.getElementById('btnAndroidPreparar').onclick = async ()=>{
-    if(!atajoConfigurado()){ showToast('Completa primero los pasos 1 a 3'); return; }
-    const btn = document.getElementById('btnAndroidPreparar');
-    const lnk = document.getElementById('lnkAndroidImport');
-    btn.disabled = true; btn.textContent = 'Preparando…';
-    lnk.style.display = 'none';
+  // ---------- App de Reckly para Android (widget y Ajustes rápidos) ----------
+  // La app de Android (com.reckly.app) abre esta misma página. Al arrancar, Android la
+  // marca con document.referrer = "android-app://com.reckly.app/"; se recuerda en el
+  // teléfono para mostrar los botones que piden al sistema agregar el widget o el mosaico
+  // (enlaces reckly://agregar/…, que solo abre esa app).
+  const APP_ANDROID_KEY = 'reckly-app-android';
+  const APP_ANDROID_PAQUETE = 'com.reckly.app';
+  (function(){
     try{
-      await sincronizarCuentasBandeja(true);
-      const r = await llamarBandeja({accion:'prepararImport', config: configAndroid()});
-      if(!/^[a-f0-9]{64}$/.test(String(r.codigo || ''))) throw new Error('La bandeja no devolvió un código válido');
-      const urlImport = settings.atajoUrl + '?importar=' + r.codigo;
-      lnk.href = 'intent://import?url=' + encodeURIComponent(urlImport)
-        + '#Intent;scheme=http-shortcuts;package=' + HS_PAQUETE
-        + ';S.browser_fallback_url=' + encodeURIComponent(HS_PLAY) + ';end';
-      lnk.style.display = 'flex';
-      logSecurityEvent('atajo_android_preparado', 'Enlace de instalación de un solo uso creado');
-      showToast('Listo: toca "Abrir en HTTP Shortcuts" y acepta la importación');
-    }catch(e){
-      const msg = errorTexto(e);
-      showError(/desconocida/i.test(msg)
-        ? 'Tu bandeja tiene el código anterior. Toca "Copiar código" (paso 1), pégalo en Apps Script y usa Implementar › Administrar implementaciones › ✏️ › Versión: Nueva versión.'
-        : msg, 'No se pudo preparar el botón de Android');
-    }finally{
-      btn.disabled = false; btn.textContent = '⚡ Crear mi botón';
-    }
-  };
-  document.getElementById('lnkAndroidImport').addEventListener('click', ()=>{
-    // El código es de un solo uso: después de usarlo se oculta el enlace.
-    setTimeout(()=>{ document.getElementById('lnkAndroidImport').style.display = 'none'; }, 1500);
-  });
-  document.getElementById('btnAndroidPlay').onclick = ()=>{ window.open(HS_PLAY, '_blank', 'noopener'); };
-
+      if(String(document.referrer || '').startsWith('android-app://' + APP_ANDROID_PAQUETE)) localStorage.setItem(APP_ANDROID_KEY, '1');
+    }catch(e){}
+  })();
+  const enAppAndroid = ()=>{ try{ return localStorage.getItem(APP_ANDROID_KEY) === '1'; }catch(e){ return false; } };
+  function enlaceAgregar(que){
+    return 'intent://agregar/' + que + '#Intent;scheme=reckly;package=' + APP_ANDROID_PAQUETE + ';end';
+  }
   // ---------- Botón rápido de Android (rapido.html dentro de la app instalada) ----------
   // El formulario rápido deja los movimientos en una cola del mismo teléfono; aquí se
   // validan igual que los de la bandeja y se agregan. Los de una cuenta que no existe se
@@ -3160,36 +3079,22 @@ showToast(r.mensaje);
     setTimeout(()=>{ try{ document.getElementById('inMovMonto').focus(); }catch(e){} }, 300);
   }
 
-  // ---------- Android: instalar Reckly como app ----------
-  // Los botones de Android son los accesos directos de la propia Reckly (manifest.json):
-  // al mantener presionado su ícono aparecen Egreso / Ingreso / Compra, y se pueden
-  // arrastrar a la pantalla de inicio. Solo hace falta que Reckly esté instalada.
-  let eventoInstalar = null, instaladaEnSesion = false;
-  const appInstalada = ()=> instaladaEnSesion || (window.matchMedia && (matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: minimal-ui)').matches)) || navigator.standalone === true;
+  // ---------- Android: app, widget y Ajustes rápidos ----------
   function renderInstalarAndroid(){
-    const inst = appInstalada();
+    const app = enAppAndroid();
     const num = document.getElementById('andNum1');
-    num.textContent = inst ? '✓' : 'A';
-    num.classList.toggle('hecho', inst);
-    document.getElementById('andInstalarTxt').textContent = inst
-      ? 'Ya está instalada. Sigue con el paso B desde tu pantalla de inicio.'
-      : 'Así aparece con su propio ícono en tu teléfono, y con él tu botón rápido.';
-    document.getElementById('btnInstalarApp').style.display = !inst && eventoInstalar ? 'flex' : 'none';
-    document.getElementById('andInstalarManual').style.display = !inst && !eventoInstalar ? 'block' : 'none';
+    num.textContent = app ? '✓' : 'A';
+    num.classList.toggle('hecho', app);
+    document.getElementById('andAppTxt').textContent = app
+      ? 'Ya estás usando la app. Agrega el widget y el botón de Ajustes rápidos con un toque.'
+      : 'El widget y el botón de Ajustes rápidos vienen dentro de la app. Tus datos y tu hoja siguen siendo los mismos.';
+    document.getElementById('lnkDescargarApk').style.display = app ? 'none' : 'flex';
+    document.getElementById('andApkNota').style.display = app ? 'none' : 'block';
+    document.querySelectorAll('.solo-app-android').forEach(el=>{ el.style.display = app ? 'flex' : 'none'; });
   }
-  window.addEventListener('beforeinstallprompt', e=>{ e.preventDefault(); eventoInstalar = e; renderInstalarAndroid(); });
-  window.addEventListener('appinstalled', ()=>{
-    eventoInstalar = null; instaladaEnSesion = true; renderInstalarAndroid();
-    showToast('📲 Reckly quedó instalada. Mantén presionado su ícono para ver tus botones');
-  });
-  document.getElementById('btnProbarRapidoAndroid').onclick = ()=>{ window.open('rapido.html', '_blank', 'noopener'); };
-  document.getElementById('btnInstalarApp').onclick = async ()=>{
-    if(!eventoInstalar){ renderInstalarAndroid(); return; }
-    const ev = eventoInstalar; eventoInstalar = null;
-    try{ await ev.prompt(); await ev.userChoice; }catch(e){}
-    renderInstalarAndroid();
-  };
-
+  document.getElementById('lnkAgregarWidget').href = enlaceAgregar('widget');
+  document.getElementById('lnkAgregarMosaico').href = enlaceAgregar('mosaico');
+  document.getElementById('btnProbarRapidoAndroid').onclick = ()=>{ location.href = 'rapido.html?origen=prueba'; };
   // ---------- Pestañas iPhone / Android ----------
   function plataformaDetectada(){
     const ua = navigator.userAgent || '';
@@ -3199,15 +3104,14 @@ showToast(r.mensaje);
   let plataformaActual = 'ios';
   function mostrarPlataforma(p){
     plataformaActual = p;
-    // En Android los botones no necesitan la bandeja: su paso se muestra dentro de la parte
-    // opcional (Ajustes rápidos / widget). En iPhone vuelve a ser el paso 1.
+    // En Android los botones no necesitan la bandeja: su paso se guarda oculto. En iPhone vuelve a ser el paso 1.
     const paso1 = document.getElementById('paso1');
     const and = p === 'android';
     if(and) document.getElementById('andBandejaLugar').appendChild(paso1);
     else document.getElementById('atajoEstado').after(paso1);
     document.getElementById('atajoEstado').style.display = and ? 'none' : '';
     document.getElementById('atajoIntro').textContent = and
-      ? 'Registra un gasto o un ingreso con un solo botón en tu pantalla de inicio, igual que en el iPhone. No hay que instalar ninguna otra app.'
+      ? 'Registra un gasto o un ingreso con un widget o desde los Ajustes rápidos, sin buscar la app. No hace falta ninguna otra app.'
       : 'Registra un gasto o un ingreso en segundos desde el Centro de Control, un widget o la pantalla bloqueada, sin abrir Reckly.';
     if(and) renderInstalarAndroid();
     document.querySelectorAll('.plat-tab').forEach(b=>{
@@ -3259,7 +3163,6 @@ showToast(r.mensaje);
     toggleOverlay('overlaySettings', false);
     renderAtajoEstado();
     mostrarPlataforma(plataformaDetectada());
-    document.getElementById('lnkAndroidImport').style.display = 'none';
     toggleOverlay('overlayAtajo', true);
   }
   document.getElementById('openAtajo').onclick = abrirAtajo;
