@@ -703,6 +703,8 @@
     target.reporteDia = Number.isInteger(target.reporteDia) && target.reporteDia >= 0 && target.reporteDia <= 31 ? target.reporteDia : 1;
     target.reporteVisto = /^\d{4}-\d{2}-\d{2}$/.test(target.reporteVisto || '') ? target.reporteVisto : '';
     target.reportePendiente = /^\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}$/.test(target.reportePendiente || '') ? target.reportePendiente : '';
+    // Último periodo que ya se cerró (el que se puede volver a descargar hasta el próximo corte).
+    target.reporteUltimo = /^\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}$/.test(target.reporteUltimo || '') ? target.reporteUltimo : '';
     const columnMap = {};
     if(target.columnMap && typeof target.columnMap === 'object' && !Array.isArray(target.columnMap)){
       Object.keys(target.columnMap).slice(0,MAX_RECORDS).forEach(name=>{
@@ -1591,16 +1593,21 @@
       return;
     }
     statusLine.style.display = 'flex';
-    const pendientes = pendingRows.length;
-    if(lastError){
+    const pendientes = pendingRows.length + pendingBorrar.length;
+    if(lastError && !syncEnCurso){
       statusLine.classList.add('err');
       dot.classList.remove('on');
-      text.textContent = (pendientes ? pendientes+' movimiento(s) sin subir' : 'No se pudo sincronizar') + ' · toca para reintentar';
+      const sesion = /token-expired|sesión de google venció/i.test(lastError);
+      text.textContent = sesion
+        ? 'Sesión de Google vencida' + (pendientes ? ' · ' + pendientes + ' sin subir' : '') + ' · toca para subir'
+        : (pendientes ? pendientes+' movimiento(s) sin subir' : 'No se pudo sincronizar') + ' · toca para reintentar';
       statusLine.onclick = ()=>reintentarSyncInteractivo();
-    } else if(syncEnCurso || pendientes){
+    } else if(pendientes){
+      // Solo se muestra "subiendo" mientras haya movimientos en cola. Los saldos y el
+      // Resumen de la hoja se actualizan después, en segundo plano.
       statusLine.classList.remove('err');
       dot.classList.remove('on');
-      text.textContent = 'Sincronizando con Google Sheets…';
+      text.textContent = pendientes === 1 ? 'Subiendo 1 movimiento a Google Sheets…' : 'Subiendo ' + pendientes + ' movimientos a Google Sheets…';
       statusLine.onclick = null;
     } else {
       statusLine.classList.remove('err');
@@ -1923,17 +1930,24 @@
     }
     sel.value = String(dia);
     const estado = document.getElementById('reporteEstado');
+    const pend = periodoDeClave(settings.reportePendiente);
+    const ultimo = periodoDeClave(settings.reporteUltimo);
     if(dia){
       const sig = corteSiguiente(dia);
-      estado.textContent = `Próximo reporte: ${fechaReporte(sig)} · cubrirá del ${periodoTexto(periodoDeCorte(sig, dia)).replace(' – ', ' al ')}.`;
+      // El reporte solo se puede descargar desde el día de corte: así cubre siempre el
+      // periodo completo y cerrado, no "hasta el día en que se descargue".
+      estado.textContent = `Próximo reporte: ${fechaReporte(sig)} · cubrirá del ${periodoTexto(periodoDeCorte(sig, dia)).replace(' – ', ' al ')}. Podrás descargarlo desde ese día.`;
       estado.classList.add('on');
     } else {
-      estado.textContent = 'El reporte automático está desactivado. Igual puedes descargar el del último periodo.';
+      estado.textContent = 'El reporte mensual está desactivado. Elige un día para recibirlo.';
       estado.classList.remove('on');
     }
-    const pend = periodoDeClave(settings.reportePendiente);
     document.getElementById('reportePendienteBox').style.display = pend ? 'block' : 'none';
     if(pend) document.getElementById('reportePendienteTxt').textContent = 'Periodo: ' + periodoTexto(pend);
+    // "Descargar de nuevo": solo el último periodo ya cerrado, y solo si no hay uno pendiente.
+    const btnU = document.getElementById('btnReporteUltimo');
+    btnU.style.display = (!pend && ultimo) ? 'flex' : 'none';
+    if(!pend && ultimo) btnU.innerHTML = '⬇️ Descargar de nuevo el último reporte (' + escapeHtml(periodoTexto(ultimo)) + ') <span>›</span>';
   }
   // Al abrir la app (ya desbloqueada): si se cumplió un nuevo día de reporte, se avisa una vez.
   function revisarReporte(intento){
@@ -1948,6 +1962,7 @@
     const p = periodoDeCorte(corte, dia);
     settings.reporteVisto = corte;
     settings.reportePendiente = periodoClave(p);
+    settings.reporteUltimo = periodoClave(p);
     saveSettingsLS();
     renderReporteAjustes();
     document.getElementById('reporteListoPeriodo').textContent = periodoTexto(p);
@@ -1968,8 +1983,8 @@
     if(p) descargarYMarcar(p);
   };
   document.getElementById('btnReporteUltimo').onclick = ()=>{
-    const dia = settings.reporteDia || 1;
-    descargarYMarcar(periodoDeCorte(corteReciente(dia), dia));
+    const p = periodoDeClave(settings.reporteUltimo);
+    if(p) descargarYMarcar(p);
   };
   document.getElementById('reporteAhora').onclick = ()=>{
     toggleOverlay('overlayReporteListo', false);
@@ -4476,9 +4491,57 @@ function salida_(obj) {
   }
 
   function programarSync(){
+    clearTimeout(reintentoTimer);
     if(!settings.syncActivo || !hayAlgoQueSubir()) return Promise.resolve();
     return queueSync(()=>flushSheets());
   }
+
+  // ---------- Subida inmediata ----------
+  // La sesión de Google dura ~1 hora y Google no da forma de renovarla en silencio.
+  // Antes, pasada esa hora, cada movimiento quedaba "sin subir" hasta tocar la línea de
+  // estado. Ahora, al tocar cualquier botón de la app (por ejemplo "Guardar") con algo
+  // pendiente y la sesión vencida, se renueva en ese mismo toque —el navegador solo deja
+  // abrir la ventana de Google dentro de un toque— y se sube enseguida. Como el permiso
+  // ya estaba dado, Google suele responder solo, sin pedir nada.
+  let renovacionPausadaHasta = 0;
+  function renovarSesionEnToque(ev){
+    if(!settings.syncActivo || bloqueada || tokenVigente() || tokenInteractivoP) return;
+    if(!hayAlgoQueSubir() || Date.now() < renovacionPausadaHasta) return;
+    if(!navigator.onLine) return;
+    const t = ev && ev.target && ev.target.closest ? ev.target : null;
+    // La línea de estado y "Conectar" ya piden la sesión por su cuenta.
+    if(t && t.closest('#statusLine, #btnConnect, #lockScreen')) return;
+    if(typeof google === 'undefined' || !google.accounts || !google.accounts.oauth2) return;
+    getToken(true).then(()=>{
+      lastError = null;
+      return programarSync();
+    }).catch(e=>{
+      // Si la persona cerró la ventana o el navegador la bloqueó, no se insiste en cada
+      // toque: se vuelve a intentar en 10 minutos (o al tocar la línea de estado).
+      renovacionPausadaHasta = Date.now() + 10 * 60000;
+      lastError = errorTexto(e);
+      renderSyncStatus();
+    });
+  }
+  // Fase de "burbuja" en el documento: corre DESPUÉS del botón tocado, cuando el
+  // movimiento ya está en la cola, y todavía dentro del mismo toque.
+  document.addEventListener('click', renovarSesionEnToque);
+
+  // Si falló por la red (sin señal, Google lento…), se reintenta solo, cada vez más
+  // espaciado, y también apenas el teléfono recupera la conexión o se vuelve a la app.
+  let reintentoTimer = null, reintentos = 0;
+  function esErrorDeSesion(msg){ return /token-expired|sesión de google venció|popup|access_denied|no-client-id/i.test(String(msg || '')); }
+  function programarReintento(){
+    clearTimeout(reintentoTimer);
+    if(!lastError || esErrorDeSesion(lastError) || !hayAlgoQueSubir()) return;
+    const espera = Math.min(5 * 60000, 5000 * Math.pow(2, Math.min(reintentos, 6)));
+    reintentos++;
+    reintentoTimer = setTimeout(()=>programarSync(), espera);
+  }
+  window.addEventListener('online', ()=>{ reintentos = 0; programarSync(); });
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState === 'visible' && tokenVigente()) programarSync();
+  });
 
   let syncQueue = Promise.resolve();
   function queueSync(taskFn){
@@ -4530,7 +4593,25 @@ function salida_(obj) {
 
   // conScript: en la primera conexión se piden en UNA sola ventana Drive y los permisos
   // para crear la bandeja (botones rápidos + intereses de cada noche).
+  function tokenVigente(){
+    const c = readCachedToken();
+    if(c && c.expires_at > Date.now() + 60000) return true;
+    return !!(tokenMemoria && tokenMemoria.expires_at > Date.now() + 60000);
+  }
+  // Una sola ventana de Google a la vez: si ya hay una abierta (por ejemplo, la renovación
+  // automática al tocar "Guardar"), las demás peticiones esperan esa misma respuesta.
+  let tokenInteractivoP = null;
   function getToken(interactive, conScript){
+    if(interactive && !conScript && !tokenVigente()){
+      if(tokenInteractivoP) return tokenInteractivoP;
+      tokenInteractivoP = pedirToken(true, false);
+      const limpiar = ()=>{ tokenInteractivoP = null; };
+      tokenInteractivoP.then(limpiar, limpiar);
+      return tokenInteractivoP;
+    }
+    return pedirToken(interactive, conScript);
+  }
+  function pedirToken(interactive, conScript){
     return new Promise((resolve,reject)=>{
       const cached = readCachedToken();
       if(!conScript && cached && cached.expires_at > Date.now()+60000){ resolve(cached.access_token); return; }
@@ -5050,6 +5131,10 @@ function salida_(obj) {
   }
 
   async function ensureSheet(token){
+    if(settings.sheetId) return settings.sheetId;
+    return crearHoja(token);
+  }
+  async function aplicarEstiloSiFalta(token){
     if(settings.sheetId){
       // El formato es cosmético: se intenta una vez por sesión y, si falla, no
       // bloquea la sincronización ni se reintenta en cada movimiento.
@@ -5073,8 +5158,9 @@ function salida_(obj) {
           logSecurityEvent('sync_call_failed', 'Formato de hoja: '+errorTexto(e));
         }
       }
-      return settings.sheetId;
     }
+  }
+  async function crearHoja(token){
     const j = await sheetsFetch(token, SHEETS_API, {
       method:'POST',
       body: JSON.stringify({
@@ -5222,11 +5308,20 @@ function salida_(obj) {
     syncEnCurso = true;
     renderSyncStatus();
     try{
+      // Si la sesión venció, se deja un instante para que el toque que guardó el
+      // movimiento la renueve (renovarSesionEnToque) y se espera esa respuesta, en vez
+      // de mostrar un error que se corrige medio segundo después.
+      if(!tokenVigente()){
+        await new Promise(r=>setTimeout(r, 0));
+        if(tokenInteractivoP){ try{ await tokenInteractivoP; }catch(e){} }
+      }
       const token = await getToken(false);
       let sheetId;
       try{
         sheetId = await ensureSheet(token);
         await subirPendientes(token, sheetId);
+        // El diseño de la hoja (cosmético) va DESPUÉS de subir los movimientos.
+        await aplicarEstiloSiFalta(token);
       }catch(e){
         // La hoja fue borrada definitivamente: se crea una nueva y se suben los pendientes.
         if(e && e.status === 404 && settings.sheetId){
@@ -5240,12 +5335,14 @@ function salida_(obj) {
         }
       }
       lastError = null;
+      reintentos = 0;
     }catch(e){
       lastError = errorTexto(e);
       logSecurityEvent('sync_call_failed', lastError);
     }finally{
       syncEnCurso = false;
       renderSyncStatus();
+      programarReintento();
     }
   }
 
