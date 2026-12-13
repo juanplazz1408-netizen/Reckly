@@ -571,7 +571,7 @@
       <span class="atajo-pill" id="atajoSettingsEstado">Configurar</span>
     </button>
     <button class="guide-link atajo-link" id="openReporte">
-      <span>📊 Reporte mensual<small>Excel con el resumen de tus cuentas, movimientos y categorías del mes</small></span>
+      <span>📊 Reporte mensual<small>PDF de una página con el resumen de tus cuentas, movimientos y categorías del mes</small></span>
       <span class="atajo-pill" id="reporteSettingsEstado">Día 1</span>
     </button>
     <button class="guide-link atajo-link" id="btnActualizarApp">
@@ -583,7 +583,7 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div id="appBuild" data-build="2026-12-11-39" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-39</div>
+    <div id="appBuild" data-build="2026-12-11-40" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-40</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>
@@ -594,7 +594,7 @@
 <div class="sheet-overlay" id="overlayReporte">
   <div class="sheet">
     <h2>📊 Reporte mensual</h2>
-    <p class="reporte-txt">El día que elijas, Reckly te avisa que tu reporte está listo: un Excel con el estado de tus cuentas, los movimientos, el análisis por categoría, el flujo diario y gráficos del mes que terminó.</p>
+    <p class="reporte-txt">El día que elijas, Reckly te avisa que tu reporte está listo: un PDF de una sola página, listo para imprimir o compartir, con tus saldos iniciales y finales, ingresos, egresos, gastos por categoría, la evolución del saldo y los movimientos del mes que terminó.</p>
     <div class="field">
       <label for="selReporteDia">Día del mes del reporte</label>
       <select id="selReporteDia"></select>
@@ -617,7 +617,7 @@
     <div class="reporte-icono">📊</div>
     <h2>Tu reporte mensual está listo</h2>
     <p class="reporte-periodo" id="reporteListoPeriodo"></p>
-    <p class="reporte-txt">Excel con el estado de tus cuentas, movimientos, categorías y gráficos del periodo.</p>
+    <p class="reporte-txt">Un PDF de una página con tus saldos iniciales y finales, ingresos, egresos, gráficos y movimientos del periodo.</p>
     <div class="sheet-actions">
       <button class="btn ghost" id="reporteLuego">Más tarde</button>
       <button class="btn primary" id="reporteAhora">Descargar ahora</button>
@@ -1226,7 +1226,7 @@
 
 <!-- "?v=" con la versión: cuando hay una versión nueva, el navegador descarga el app.js nuevo
      en lugar de usar el guardado en caché. Debe coincidir con data-build de #appBuild. -->
-<script src="reporte.js?v=2026-12-11-39"></script>
-<script src="app.js?v=2026-12-11-39"></script>
+<script src="reporte.js?v=2026-12-11-40"></script>
+<script src="app.js?v=2026-12-11-40"></script>
 </body>
 </html>

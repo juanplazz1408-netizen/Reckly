@@ -1,512 +1,366 @@
-// Reckly · Reporte mensual en Excel (.xlsx)
-// Genera el archivo completo en el teléfono, sin librerías externas ni conexión: hojas con
-// estilos, gráficos nativos de Excel y un ZIP sin compresión. Nada sale del dispositivo
-// hasta que el usuario descarga o comparte el archivo.
+// Reckly · Reporte mensual en PDF (una sola página, tamaño carta/A4)
+// Se dibuja en el teléfono con primitivas PDF (texto, rectángulos y trazos vectoriales),
+// sin librerías externas ni conexión: nada sale del dispositivo hasta que el usuario
+// descarga o comparte el archivo.
 (function(){
   'use strict';
 
-  // ---------- Utilidades ----------
-  const enc = new TextEncoder();
-  function xml(s){
-    // Escapa XML y quita caracteres de control que XML 1.0 no admite.
-    return String(s == null ? '' : s)
-      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, '')
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  // ---------- Página y colores ----------
+  const W = 595.28, H = 841.89, M = 34, CW = W - 2 * M; // A4 en puntos
+  const C = { ink:[21,34,56], inkSoft:[60,74,99], gris:[107,122,147], linea:[228,232,240], papel:[246,248,251],
+    menta:[45,212,167], mentaOsc:[21,154,128], mentaSuave:[234,251,245], subt:[191,239,224], rojo:[220,38,38],
+    rojoSuave:[248,113,113], blanco:[255,255,255], azul:[79,124,255] };
+  const hex = h => { const s = String(h || '').replace('#', ''); return /^[0-9a-f]{6}$/i.test(s) ? [0, 2, 4].map(i=>parseInt(s.substr(i, 2), 16)) : C.mentaOsc; };
+
+  // ---------- Métrica de Helvetica (ancho por 1000 unidades) ----------
+  const ANCHO = {
+    n: ' 278!278"355#556$556%889&667\'191(333)333*389+584,278-333.278/278:278;278<584=584>584?556@1015[278\\278]278^469_556`333{334|260}334~584' +
+       'A667B667C722D722E667F611G778H722I278J500K667L556M833N722O778P667Q778R722S667T611U722V667W944X667Y667Z611' +
+       'a556b556c500d556e556f278g556h556i222j222k500l222m833n556o556p556q556r333s500t278u556v500w722x500y500z500',
+    b: ' 278!333"474#556$556%889&722\'238(333)333*389+584,278-333.278/278:333;333<584=584>584?611@975[333\\278]333^584_556`333{389|280}389~584' +
+       'A722B722C722D722E667F611G778H722I278J556K722L611M833N722O778P667Q778R722S667T611U722V667W944X667Y667Z611' +
+       'a556b611c556d611e556f333g611h611i278j278k556l278m889n611o611p611q611r389s556t333u611v556w778x556y556z500'
+  };
+  const TABLA = {};
+  Object.keys(ANCHO).forEach(k=>{
+    const t = TABLA[k] = {}; const s = ANCHO[k];
+    for(let i = 0; i < s.length;){ const ch = s[i]; let j = i + 1; while(j < s.length && /\d/.test(s[j])) j++; t[ch] = Number(s.slice(i + 1, j)); i = j; }
+    for(let d = 0; d <= 9; d++) t[String(d)] = 556;
+  });
+  const BASE = { 'á':'a','é':'e','í':'i','ó':'o','ú':'u','ü':'u','ñ':'n','Á':'A','É':'E','Í':'I','Ó':'O','Ú':'U','Ü':'U','Ñ':'N','à':'a','è':'e','ç':'c' };
+  const ESPECIAL = { '–':556, '—':1000, '•':350, '·':278, '…':1000, '¿':611, '¡':333, 'º':365, 'ª':370, '€':556, '“':333, '”':333, '‘':222, '’':222, '%':889 };
+  // Convierte a WinAnsi (la codificación de las fuentes estándar del PDF). Lo que no existe
+  // en ella (emojis, otros alfabetos) se omite para que el PDF siempre sea válido.
+  const WIN = { '€':0x80, '‚':0x82, '…':0x85, '‘':0x91, '’':0x92, '“':0x93, '”':0x94, '•':0x95, '–':0x96, '—':0x97 };
+  function limpiar(s){
+    let out = '';
+    for(const ch of String(s == null ? '' : s)){
+      const c = ch.codePointAt(0);
+      if(WIN[ch] || (c >= 32 && c < 127) || (c >= 0xA0 && c <= 0xFF)) out += ch;
+      else if(c === 9 || c === 10 || c === 13) out += ' ';
+    }
+    return out.replace(/\s+/g, ' ').trim();
   }
-  function colLetra(n){ // 1 → A
-    let s = '';
-    while(n > 0){ const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
-    return s;
+  function ancho(s, tam, negrita){
+    const t = TABLA[negrita ? 'b' : 'n']; let w = 0;
+    for(const ch of s){ w += t[ch] || t[BASE[ch]] || ESPECIAL[ch] || 556; }
+    return w * tam / 1000;
   }
-  const ref = (r, c) => colLetra(c) + r;
-  // Fecha local → número de serie de Excel (días desde 30/12/1899).
-  function serial(d){
-    const utc = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds());
-    return utc / 86400000 + 25569;
+  function recortar(s, tam, negrita, max){
+    s = limpiar(s);
+    if(ancho(s, tam, negrita) <= max) return s;
+    while(s.length > 1 && ancho(s + '…', tam, negrita) > max) s = s.slice(0, -1);
+    return s.trimEnd() + '…';
   }
+  function cadenaPdf(s){
+    let out = '(';
+    for(const ch of s){
+      const c = WIN[ch] || ch.codePointAt(0);
+      if(ch === '(' || ch === ')' || ch === '\\') out += '\\' + ch;
+      else if(c < 32 || c > 126) out += '\\' + c.toString(8).padStart(3, '0');
+      else out += ch;
+    }
+    return out + ')';
+  }
+
+  // ---------- Números ----------
+  function miles(n){ return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
+  function dinero(v, opc){
+    v = Math.round((Number(v) || 0) * 100) / 100;
+    const neg = v < 0, a = Math.abs(v), ent = Math.floor(a), dec = Math.round((a - ent) * 100);
+    const txt = '$ ' + miles(ent) + (dec && !(opc && opc.sinDecimales) ? ',' + String(dec).padStart(2, '0') : '');
+    return (neg ? '-' : (opc && opc.signo && v > 0 ? '+' : '')) + txt;
+  }
+  function compacto(v){
+    const a = Math.abs(v), s = v < 0 ? '-' : '';
+    if(a >= 1e9) return s + '$' + (a / 1e9).toFixed(1).replace('.', ',') + ' mil M';
+    if(a >= 1e6) return s + '$' + (a / 1e6).toFixed(1).replace('.', ',') + ' M';
+    if(a >= 1e3) return s + '$' + Math.round(a / 1e3) + ' mil';
+    return s + '$' + Math.round(a);
+  }
+  const pct = v => (Math.round(v * 1000) / 10).toFixed(1).replace('.', ',') + '%';
   const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 
-  // ---------- Estilos ----------
-  const C = { ink:'152238', inkSoft:'3C4A63', gris:'6B7A93', linea:'E4E8F0', menta:'2DD4A7', mentaOsc:'159A80',
-    mentaSuave:'EAFBF5', papel:'F6F8FB', rojo:'DC2626', blanco:'FFFFFF', subt:'BFEFE0' };
-  const FMT = { dinero:164, dineroGuion:165, pct:166, fecha:167, fechaHora:168, entero:169 };
-  const S = {}; // nombre → índice de estilo
-  const fonts = [], fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>'], borders = ['<border><left/><right/><top/><bottom/><diagonal/></border>'], xfs = [];
-  function font(o){
-    fonts.push(`<font>${o.b ? '<b/>' : ''}${o.i ? '<i/>' : ''}<sz val="${o.sz || 10}"/><color rgb="FF${o.c || C.ink}"/><name val="Calibri"/><family val="2"/></font>`);
-    return fonts.length - 1;
-  }
-  function fill(rgb){ fills.push(`<fill><patternFill patternType="solid"><fgColor rgb="FF${rgb}"/><bgColor indexed="64"/></patternFill></fill>`); return fills.length - 1; }
-  function border(o){
-    const lado = (n) => o[n] ? `<${n} style="${o[n][0]}"><color rgb="FF${o[n][1]}"/></${n}>` : `<${n}/>`;
-    borders.push(`<border>${lado('left')}${lado('right')}${lado('top')}${lado('bottom')}<diagonal/></border>`);
-    return borders.length - 1;
-  }
-  function estilo(nombre, o){
-    const al = o.al || {};
-    const attrs = Object.keys(al).map(k=>`${k}="${al[k]}"`).join(' ');
-    xfs.push(`<xf numFmtId="${o.nf || 0}" fontId="${o.f || 0}" fillId="${o.fi || 0}" borderId="${o.bo || 0}" xfId="0"` +
-      `${o.nf ? ' applyNumberFormat="1"' : ''}${o.f ? ' applyFont="1"' : ''}${o.fi ? ' applyFill="1"' : ''}${o.bo ? ' applyBorder="1"' : ''}` +
-      (attrs ? ` applyAlignment="1"><alignment ${attrs}/></xf>` : '/>'));
-    S[nombre] = xfs.length - 1;
-  }
-  (function definirEstilos(){
-    const fNormal = font({}), fTitulo = font({b:1, sz:18, c:C.blanco}), fSub = font({sz:10, c:C.subt}),
-      fTh = font({b:1, sz:10, c:C.blanco}), fBold = font({b:1}), fLabel = font({sz:9, c:C.gris}),
-      fKpi = font({b:1, sz:15}), fSeccion = font({b:1, sz:12, c:C.mentaOsc}), fVerde = font({c:C.mentaOsc}),
-      fRojo = font({c:C.rojo}), fNota = font({i:1, sz:9, c:C.gris}), fMarca = font({b:1, sz:10, c:C.menta});
-    void fNormal;
-    const fiInk = fill(C.ink), fiMenta = fill(C.mentaOsc), fiPapel = fill(C.papel), fiSuave = fill(C.mentaSuave);
-    const bLinea = border({bottom:['thin', C.linea]}), bTotal = border({top:['medium', C.mentaOsc], bottom:['thin', C.linea]}),
-      bKpi = border({left:['thick', C.menta]}), bSeccion = border({bottom:['thin', C.menta]});
-    const izq = {vertical:'center', horizontal:'left', indent:1}, der = {vertical:'center', horizontal:'right'}, cen = {vertical:'center'};
-    estilo('base', {});
-    estilo('titulo', {f:fTitulo, fi:fiInk, al:izq});
-    estilo('sub', {f:fSub, fi:fiInk, al:izq});
-    estilo('marca', {f:fMarca, fi:fiInk, al:{vertical:'center', horizontal:'right'}});
-    estilo('banda', {fi:fiInk});
-    estilo('seccion', {f:fSeccion, bo:bSeccion, al:cen});
-    estilo('th', {f:fTh, fi:fiMenta, al:{vertical:'center', horizontal:'left', indent:1}});
-    estilo('thDer', {f:fTh, fi:fiMenta, al:der});
-    estilo('td', {bo:bLinea, al:izq});
-    estilo('tdBold', {f:fBold, bo:bLinea, al:izq});
-    estilo('tdDinero', {nf:FMT.dineroGuion, bo:bLinea, al:der});
-    estilo('tdPct', {nf:FMT.pct, bo:bLinea, al:der});
-    estilo('tdFecha', {nf:FMT.fecha, bo:bLinea, al:izq});
-    estilo('tdFechaHora', {nf:FMT.fechaHora, bo:bLinea, al:izq});
-    estilo('tdVerde', {f:fVerde, nf:FMT.dineroGuion, bo:bLinea, al:der});
-    estilo('tdRojo', {f:fRojo, nf:FMT.dineroGuion, bo:bLinea, al:der});
-    estilo('tdEntero', {nf:FMT.entero, bo:bLinea, al:der});
-    estilo('totLabel', {f:fBold, fi:fiSuave, bo:bTotal, al:izq});
-    estilo('totDinero', {f:fBold, fi:fiSuave, bo:bTotal, nf:FMT.dinero, al:der});
-    estilo('totPct', {f:fBold, fi:fiSuave, bo:bTotal, nf:FMT.pct, al:der});
-    estilo('totEntero', {f:fBold, fi:fiSuave, bo:bTotal, nf:FMT.entero, al:der});
-    estilo('totVacio', {fi:fiSuave, bo:bTotal});
-    estilo('kpiLabel', {f:fLabel, fi:fiPapel, bo:bKpi, al:{vertical:'bottom', horizontal:'left', indent:1}});
-    estilo('kpiDinero', {f:fKpi, fi:fiPapel, bo:bKpi, nf:FMT.dinero, al:{vertical:'top', horizontal:'left', indent:1}});
-    estilo('kpiPct', {f:fKpi, fi:fiPapel, bo:bKpi, nf:FMT.pct, al:{vertical:'top', horizontal:'left', indent:1}});
-    estilo('kpiEntero', {f:fKpi, fi:fiPapel, bo:bKpi, nf:FMT.entero, al:{vertical:'top', horizontal:'left', indent:1}});
-    estilo('kpiFondo', {fi:fiPapel});
-    estilo('nota', {f:fNota, al:{vertical:'top', horizontal:'left', wrapText:1}});
-  })();
-  function stylesXml(){
-    const nf = [
-      [FMT.dinero, '"$ "#,##0.00;[Red]\\-"$ "#,##0.00'],
-      [FMT.dineroGuion, '"$ "#,##0.00;[Red]\\-"$ "#,##0.00;"–"'],
-      [FMT.pct, '0.0%'],
-      [FMT.fecha, 'dd/mm/yyyy'],
-      [FMT.fechaHora, 'dd/mm/yyyy hh:mm'],
-      [FMT.entero, '#,##0']
+  // ---------- Lienzo (coordenadas desde arriba, en puntos) ----------
+  function Lienzo(){ this.ops = []; }
+  const L = Lienzo.prototype;
+  const f3 = n => (Math.round(n * 100) / 100).toString();
+  const col = rgb => rgb.map(v=>f3(v / 255)).join(' ');
+  L.rect = function(x, y, w, h, relleno){ this.ops.push(`${col(relleno)} rg ${f3(x)} ${f3(H - y - h)} ${f3(w)} ${f3(h)} re f`); };
+  L.redondo = function(x, y, w, h, r, relleno){
+    const k = r * 0.5523, X = x, Y = H - y - h;
+    this.ops.push(`${col(relleno)} rg ${f3(X + r)} ${f3(Y)} m ${f3(X + w - r)} ${f3(Y)} l ${f3(X + w - r + k)} ${f3(Y)} ${f3(X + w)} ${f3(Y + r - k)} ${f3(X + w)} ${f3(Y + r)} c ` +
+      `${f3(X + w)} ${f3(Y + h - r)} l ${f3(X + w)} ${f3(Y + h - r + k)} ${f3(X + w - r + k)} ${f3(Y + h)} ${f3(X + w - r)} ${f3(Y + h)} c ` +
+      `${f3(X + r)} ${f3(Y + h)} l ${f3(X + r - k)} ${f3(Y + h)} ${f3(X)} ${f3(Y + h - r + k)} ${f3(X)} ${f3(Y + h - r)} c ` +
+      `${f3(X)} ${f3(Y + r)} l ${f3(X)} ${f3(Y + r - k)} ${f3(X + r - k)} ${f3(Y)} ${f3(X + r)} ${f3(Y)} c f`);
+  };
+  L.linea = function(x1, y1, x2, y2, color, grosor){ this.ops.push(`${col(color)} RG ${f3(grosor || 0.6)} w ${f3(x1)} ${f3(H - y1)} m ${f3(x2)} ${f3(H - y2)} l S`); };
+  L.poli = function(puntos, color, grosor, relleno){
+    const p = puntos.map(([x, y], i)=>`${f3(x)} ${f3(H - y)} ${i ? 'l' : 'm'}`).join(' ');
+    this.ops.push(relleno ? `${col(relleno)} rg ${p} h f` : `${col(color)} RG ${f3(grosor)} w 1 J 1 j ${p} S`);
+  };
+  L.circulo = function(cx, cy, r, relleno){
+    const k = r * 0.5523, Y = H - cy;
+    this.ops.push(`${col(relleno)} rg ${f3(cx + r)} ${f3(Y)} m ${f3(cx + r)} ${f3(Y + k)} ${f3(cx + k)} ${f3(Y + r)} ${f3(cx)} ${f3(Y + r)} c ${f3(cx - k)} ${f3(Y + r)} ${f3(cx - r)} ${f3(Y + k)} ${f3(cx - r)} ${f3(Y)} c ` +
+      `${f3(cx - r)} ${f3(Y - k)} ${f3(cx - k)} ${f3(Y - r)} ${f3(cx)} ${f3(Y - r)} c ${f3(cx + k)} ${f3(Y - r)} ${f3(cx + r)} ${f3(Y - k)} ${f3(cx + r)} ${f3(Y)} c f`);
+  };
+  // alin: 'i' izquierda, 'd' derecha, 'c' centro. "x" es el borde según la alineación.
+  L.texto = function(s, x, y, tam, opc){
+    opc = opc || {};
+    const t = opc.max ? recortar(s, tam, opc.b, opc.max) : limpiar(s);
+    if(!t) return 0;
+    const w = ancho(t, tam, opc.b);
+    const X = opc.alin === 'd' ? x - w : opc.alin === 'c' ? x - w / 2 : x;
+    this.ops.push(`BT /${opc.b ? 'F2' : 'F1'} ${f3(tam)} Tf ${col(opc.color || C.ink)} rg ${f3(X)} ${f3(H - y)} Td ${cadenaPdf(t)} Tj ET`);
+    return w;
+  };
+  // Texto que se achica hasta caber en "max".
+  L.ajustado = function(s, x, y, tam, min, max, opc){
+    let t = tam; while(t > min && ancho(limpiar(s), t, opc && opc.b) > max) t -= 0.5;
+    return this.texto(s, x, y, t, Object.assign({}, opc, { max }));
+  };
+
+  // ---------- PDF ----------
+  function armarPdf(contenido, titulo){
+    const objetos = [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>`,
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',
+      `<< /Length ${contenido.length} >>\nstream\n${contenido}\nendstream`,
+      `<< /Title ${cadenaPdf(limpiar(titulo))} /Producer (Reckly) /Creator (Reckly) >>`
     ];
-    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-      '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-      `<numFmts count="${nf.length}">${nf.map(([id, c])=>`<numFmt numFmtId="${id}" formatCode="${xml(c)}"/>`).join('')}</numFmts>` +
-      `<fonts count="${fonts.length}">${fonts.join('')}</fonts>` +
-      `<fills count="${fills.length}">${fills.join('')}</fills>` +
-      `<borders count="${borders.length}">${borders.join('')}</borders>` +
-      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-      `<cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs>` +
-      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
-      '</styleSheet>';
-  }
-
-  // ---------- Hojas ----------
-  function Hoja(nombre){
-    this.nombre = nombre; this.filas = {}; this.altos = {}; this.anchos = []; this.merges = [];
-    this.barras = []; this.filtro = ''; this.congelar = 0; this.graficos = [];
-  }
-  Hoja.prototype.set = function(r, c, v, st){
-    (this.filas[r] = this.filas[r] || {})[c] = { v, s: S[st || 'base'] };
-    return this;
-  };
-  Hoja.prototype.fila = function(r, c, valores, estilos){
-    valores.forEach((v, i)=> this.set(r, c + i, v, Array.isArray(estilos) ? estilos[i] : estilos));
-  };
-  Hoja.prototype.rango = function(r1, c1, r2_, c2, st){
-    for(let r = r1; r <= r2_; r++) for(let c = c1; c <= c2; c++) this.set(r, c, null, st);
-  };
-  Hoja.prototype.unir = function(r1, c1, r2_, c2){ this.merges.push(ref(r1, c1) + ':' + ref(r2_, c2)); };
-  Hoja.prototype.xml = function(relDibujo){
-    const filas = Object.keys(this.filas).map(Number).sort((a, b)=>a - b);
-    let maxC = 1;
-    const cuerpo = filas.map(r=>{
-      const celdas = this.filas[r];
-      const cols = Object.keys(celdas).map(Number).sort((a, b)=>a - b);
-      maxC = Math.max(maxC, cols[cols.length - 1] || 1);
-      const alto = this.altos[r] ? ` ht="${this.altos[r]}" customHeight="1"` : '';
-      return `<row r="${r}"${alto}>` + cols.map(c=>{
-        const { v, s } = celdas[c];
-        const at = `r="${ref(r, c)}" s="${s}"`;
-        if(v === null || v === undefined || v === '') return `<c ${at}/>`;
-        if(v instanceof Date) return `<c ${at}><v>${serial(v)}</v></c>`;
-        if(typeof v === 'number') return Number.isFinite(v) ? `<c ${at}><v>${v}</v></c>` : `<c ${at}/>`;
-        return `<c ${at} t="inlineStr"><is><t xml:space="preserve">${xml(v)}</t></is></c>`;
-      }).join('') + '</row>';
-    }).join('');
-    const maxR = filas[filas.length - 1] || 1;
-    const vista = this.congelar
-      ? `<sheetView workbookViewId="0" showGridLines="0"${this.activa ? ' tabSelected="1"' : ''}><pane ySplit="${this.congelar}" topLeftCell="A${this.congelar + 1}" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A${this.congelar + 1}" sqref="A${this.congelar + 1}"/></sheetView>`
-      : `<sheetView workbookViewId="0" showGridLines="0"${this.activa ? ' tabSelected="1"' : ''}/>`;
-    const cols = this.anchos.length ? '<cols>' + this.anchos.map((w, i)=>`<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('') + '</cols>' : '';
-    const barras = this.barras.map((b, i)=>`<conditionalFormatting sqref="${b.sqref}"><cfRule type="dataBar" priority="${i + 1}"><dataBar><cfvo type="num" val="0"/><cfvo type="max"/><color rgb="FF${b.color || C.menta}"/></dataBar></cfRule></conditionalFormatting>`).join('');
-    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
-      '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>' +
-      `<dimension ref="A1:${ref(maxR, maxC)}"/>` +
-      `<sheetViews>${vista}</sheetViews>` +
-      '<sheetFormatPr defaultRowHeight="18" customHeight="1"/>' + cols +
-      `<sheetData>${cuerpo}</sheetData>` +
-      (this.filtro ? `<autoFilter ref="${this.filtro}"/>` : '') +
-      (this.merges.length ? `<mergeCells count="${this.merges.length}">${this.merges.map(m=>`<mergeCell ref="${m}"/>`).join('')}</mergeCells>` : '') +
-      barras +
-      '<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>' +
-      '<pageSetup paperSize="1" orientation="landscape" fitToWidth="1" fitToHeight="0"/>' +
-      (relDibujo ? `<drawing r:id="${relDibujo}"/>` : '') +
-      '</worksheet>';
-  };
-  // Encabezado oscuro con el título del reporte (filas 1 y 2).
-  function encabezado(h, titulo, sub, ultimaCol){
-    h.rango(1, 1, 2, ultimaCol, 'banda');
-    h.set(1, 1, titulo, 'titulo'); h.set(2, 1, sub, 'sub');
-    h.set(1, ultimaCol, 'RECKLY', 'marca');
-    h.unir(1, 1, 1, ultimaCol - 1); h.unir(2, 1, 2, ultimaCol);
-    h.altos[1] = 34; h.altos[2] = 20; h.altos[3] = 10;
-  }
-
-  // ---------- Gráficos nativos de Excel ----------
-  const NS_C = 'http://schemas.openxmlformats.org/drawingml/2006/chart', NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
-  function txt(sz, color, b){ return `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="${sz}"${b ? ' b="1"' : ''}><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></a:defRPr></a:pPr><a:endParaRPr lang="es-CO"/></a:p></c:txPr>`; }
-  function tituloGrafico(t){
-    return `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1200" b="1"><a:solidFill><a:srgbClr val="${C.ink}"/></a:solidFill></a:defRPr></a:pPr><a:r><a:rPr lang="es-CO" sz="1200" b="1"><a:solidFill><a:srgbClr val="${C.ink}"/></a:solidFill></a:rPr><a:t>${xml(t)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>`;
-  }
-  function catCache(f, etiquetas){
-    return `<c:cat><c:strRef><c:f>${xml(f)}</c:f><c:strCache><c:ptCount val="${etiquetas.length}"/>${etiquetas.map((e, i)=>`<c:pt idx="${i}"><c:v>${xml(e)}</c:v></c:pt>`).join('')}</c:strCache></c:strRef></c:cat>`;
-  }
-  function valCache(f, valores){
-    return `<c:val><c:numRef><c:f>${xml(f)}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${valores.length}"/>${valores.map((v, i)=>`<c:pt idx="${i}"><c:v>${r2(v)}</c:v></c:pt>`).join('')}</c:numCache></c:numRef></c:val>`;
-  }
-  const solido = rgb => `<c:spPr><a:solidFill><a:srgbClr val="${rgb}"/></a:solidFill></c:spPr>`;
-  function ejes(idCat, idVal, cruceValMax, posCat){
-    return `<c:catAx><c:axId val="${idCat}"/><c:scaling><c:orientation val="${cruceValMax ? 'maxMin' : 'minMax'}"/></c:scaling><c:delete val="0"/><c:axPos val="${posCat}"/>` +
-      `<c:numFmt formatCode="General" sourceLinked="0"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>` +
-      `<c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="${C.linea}"/></a:solidFill></a:ln></c:spPr>${txt(900, C.inkSoft)}` +
-      `<c:crossAx val="${idVal}"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>` +
-      `<c:valAx><c:axId val="${idVal}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${posCat === 'l' ? 'b' : 'l'}"/>` +
-      `<c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="${C.linea}"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>` +
-      `<c:numFmt formatCode="&quot;$&quot;#,##0" sourceLinked="0"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>` +
-      `<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>${txt(800, C.gris)}<c:crossAx val="${idCat}"/><c:crosses val="${cruceValMax ? 'max' : 'autoZero'}"/><c:crossBetween val="between"/></c:valAx>`;
-  }
-  function envolver(cuerpo, leyenda){
-    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-      `<c:chartSpace xmlns:c="${NS_C}" xmlns:a="${NS_A}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
-      '<c:roundedCorners val="0"/><c:chart>' + cuerpo +
-      (leyenda ? `<c:legend><c:legendPos val="b"/><c:overlay val="0"/>${txt(900, C.inkSoft)}</c:legend>` : '') +
-      '<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart>' +
-      `<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="${C.linea}"/></a:solidFill></a:ln></c:spPr>` +
-      txt(900, C.inkSoft) + '</c:chartSpace>';
-  }
-  // Barras horizontales, un color por categoría.
-  function graficoBarras(g){
-    const puntos = g.colores.map((rgb, i)=>`<c:dPt><c:idx val="${i}"/><c:invertIfNegative val="0"/><c:bubble3D val="0"/>${solido(rgb)}</c:dPt>`).join('');
-    return envolver(tituloGrafico(g.titulo) +
-      '<c:plotArea><c:layout/><c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/><c:varyColors val="0"/>' +
-      `<c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>${xml(g.serie)}</c:v></c:tx>${solido(C.mentaOsc)}<c:invertIfNegative val="0"/>${puntos}` +
-      catCache(g.fCat, g.etiquetas) + valCache(g.fVal, g.valores) + '</c:ser>' +
-      '<c:gapWidth val="55"/><c:axId val="5001"/><c:axId val="5002"/></c:barChart>' + ejes(5001, 5002, true, 'l') + '</c:plotArea>', false);
-  }
-  // Columnas agrupadas (ingresos vs. egresos por cuenta).
-  function graficoColumnas(g){
-    const series = g.series.map((s, i)=>`<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:tx><c:v>${xml(s.nombre)}</c:v></c:tx>${solido(s.color)}<c:invertIfNegative val="0"/>` +
-      catCache(g.fCat, g.etiquetas) + valCache(s.f, s.valores) + '</c:ser>').join('');
-    return envolver(tituloGrafico(g.titulo) +
-      '<c:plotArea><c:layout/><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/>' + series +
-      '<c:gapWidth val="80"/><c:overlap val="-10"/><c:axId val="6001"/><c:axId val="6002"/></c:barChart>' + ejes(6001, 6002, false, 'b') + '</c:plotArea>', true);
-  }
-  // Línea del saldo total día a día.
-  function graficoLinea(g){
-    return envolver(tituloGrafico(g.titulo) +
-      '<c:plotArea><c:layout/><c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>' +
-      `<c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>${xml(g.serie)}</c:v></c:tx>` +
-      `<c:spPr><a:ln w="28575" cap="rnd"><a:solidFill><a:srgbClr val="${C.mentaOsc}"/></a:solidFill><a:round/></a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker>` +
-      catCache(g.fCat, g.etiquetas) + valCache(g.fVal, g.valores) + '<c:smooth val="0"/></c:ser>' +
-      '<c:marker val="1"/><c:axId val="7001"/><c:axId val="7002"/></c:lineChart>' + ejes(7001, 7002, false, 'b') + '</c:plotArea>', false);
-  }
-  function dibujoXml(anclas){
-    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-      `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="${NS_A}">` +
-      anclas.map((an, i)=>`<xdr:twoCellAnchor editAs="oneCell"><xdr:from><xdr:col>${an.c1}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${an.r1}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>` +
-        `<xdr:to><xdr:col>${an.c2}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${an.r2}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>` +
-        `<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${i + 2}" name="Gráfico ${i + 1}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>` +
-        '<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">' +
-        `<c:chart xmlns:c="${NS_C}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId${i + 1}"/>` +
-        '</a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>').join('') +
-      '</xdr:wsDr>';
-  }
-
-  // ---------- ZIP (sin compresión) ----------
-  const CRC = (()=>{ const t = new Uint32Array(256); for(let n = 0; n < 256; n++){ let c = n; for(let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
-  function crc32(b){ let c = 0xFFFFFFFF; for(let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
-  function zip(archivos){
-    const ahora = new Date();
-    const hora = (ahora.getHours() << 11) | (ahora.getMinutes() << 5) | (ahora.getSeconds() >> 1);
-    const fecha = ((ahora.getFullYear() - 1980) << 9) | ((ahora.getMonth() + 1) << 5) | ahora.getDate();
-    const partes = [], central = [];
-    let offset = 0;
-    archivos.forEach(({ nombre, datos })=>{
-      const n = enc.encode(nombre), d = typeof datos === 'string' ? enc.encode(datos) : datos, crc = crc32(d);
-      const h = new DataView(new ArrayBuffer(30));
-      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
-      h.setUint16(10, hora, true); h.setUint16(12, fecha, true); h.setUint32(14, crc, true);
-      h.setUint32(18, d.length, true); h.setUint32(22, d.length, true); h.setUint16(26, n.length, true); h.setUint16(28, 0, true);
-      partes.push(new Uint8Array(h.buffer), n, d);
-      const ce = new DataView(new ArrayBuffer(46));
-      ce.setUint32(0, 0x02014b50, true); ce.setUint16(4, 20, true); ce.setUint16(6, 20, true); ce.setUint16(8, 0x0800, true);
-      ce.setUint16(10, 0, true); ce.setUint16(12, hora, true); ce.setUint16(14, fecha, true); ce.setUint32(16, crc, true);
-      ce.setUint32(20, d.length, true); ce.setUint32(24, d.length, true); ce.setUint16(28, n.length, true);
-      ce.setUint32(42, offset, true);
-      central.push(new Uint8Array(ce.buffer), n);
-      offset += 30 + n.length + d.length;
-    });
-    const tamCentral = central.reduce((a, b)=>a + b.length, 0);
-    const fin = new DataView(new ArrayBuffer(22));
-    fin.setUint32(0, 0x06054b50, true); fin.setUint16(8, archivos.length, true); fin.setUint16(10, archivos.length, true);
-    fin.setUint32(12, tamCentral, true); fin.setUint32(16, offset, true);
-    const todo = partes.concat(central, [new Uint8Array(fin.buffer)]);
-    const out = new Uint8Array(todo.reduce((a, b)=>a + b.length, 0));
-    let p = 0; todo.forEach(b=>{ out.set(b, p); p += b.length; });
+    let pdf = '%PDF-1.4\n%\xE2\xE3\xCF\xD3\n';
+    const offs = [];
+    objetos.forEach((o, i)=>{ offs.push(pdf.length); pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+    const xref = pdf.length;
+    pdf += `xref\n0 ${objetos.length + 1}\n0000000000 65535 f \n` + offs.map(o=>String(o).padStart(10, '0') + ' 00000 n \n').join('');
+    pdf += `trailer\n<< /Size ${objetos.length + 1} /Root 1 0 R /Info 7 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    // Todo el contenido ya está en ASCII (los acentos van como \ooo), así que 1 carácter = 1 byte.
+    const out = new Uint8Array(pdf.length);
+    for(let i = 0; i < pdf.length; i++) out[i] = pdf.charCodeAt(i) & 0xFF;
     return out;
   }
 
-  // ---------- Construcción del reporte ----------
-  // info: { periodoTexto, generado (Date), cuentas, movimientos, tarjetas, movimientosTC, diario, categoriasColor }
+  // ---------- Construcción del one page ----------
+  // info: { periodoTexto, generadoTexto, cuentas, movimientos, tarjetas, movimientosTC, diario, categoriasColor }
   function construir(info){
-    const sub = `Periodo: ${info.periodoTexto}   ·   Generado el ${info.generadoTexto}`;
-    const movs = info.movimientos;
+    const g = new Lienzo();
+    const movs = info.movimientos || [], cuentas = info.cuentas || [], diario = info.diario || [];
+    const suma = (arr, f) => r2(arr.reduce((a, x)=>a + f(x), 0));
     const ingresos = movs.filter(m=>m.tipo === 'Ingreso'), egresos = movs.filter(m=>m.tipo === 'Egreso');
-    const suma = (arr, f) => r2(arr.reduce((a, x)=>a + (f ? f(x) : x.monto), 0));
-    const totIng = suma(ingresos), totEgr = suma(egresos);
-    const cuentas = info.cuentas;
-    const saldoIni = suma(cuentas, c=>c.inicial), saldoFin = suma(cuentas, c=>c.final);
-    const rend = suma(cuentas, c=>c.rendimientos), ajustes = suma(cuentas, c=>c.ajustes);
-    const tasaAhorro = totIng > 0 ? (totIng - totEgr) / totIng : 0;
+    const totIng = suma(ingresos, m=>m.monto), totEgr = suma(egresos, m=>m.monto);
+    const sIni = suma(cuentas, c=>c.inicial), sFin = suma(cuentas, c=>c.final);
+    const rend = suma(cuentas, c=>c.rendimientos), ajus = suma(cuentas, c=>c.ajustes);
+    const variacion = sIni !== 0 ? (sFin - sIni) / Math.abs(sIni) : 0;
+    const ahorro = totIng > 0 ? (totIng - totEgr) / totIng : 0;
     const colorCat = info.categoriasColor || {};
-
     function agrupar(lista){
-      const g = {};
-      lista.forEach(m=>{
-        const k = m.categoria || 'Sin categoría';
-        const x = g[k] = g[k] || { nombre:k, total:0, n:0, mayor:0 };
-        x.total += m.monto; x.n++; x.mayor = Math.max(x.mayor, m.monto);
-      });
-      return Object.values(g).map(x=>Object.assign(x, { total:r2(x.total) })).sort((a, b)=>b.total - a.total);
+      const t = {};
+      lista.forEach(m=>{ const k = m.categoria || 'Sin categoría'; t[k] = (t[k] || 0) + m.monto; });
+      return Object.keys(t).map(k=>({ nombre:k, total:r2(t[k]) })).sort((a, b)=>b.total - a.total);
     }
-    const catEgr = agrupar(egresos), catIng = agrupar(ingresos);
+    function seccion(titulo, x, y, w, extra){
+      g.texto(titulo, x, y, 10.5, { b:1, color:C.mentaOsc });
+      if(extra) g.texto(extra, x + w, y, 7, { alin:'d', color:C.gris });
+      g.linea(x, y + 5, x + w, y + 5, C.menta, 0.8);
+    }
 
-    const hojas = [];
-    // ===== Hoja 1: Resumen =====
-    const R = new Hoja('Resumen'); R.activa = true; hojas.push(R);
-    R.anchos = [26, 17, 17, 17, 17, 17, 18, 14];
-    encabezado(R, 'Reporte mensual', sub, 8);
-    R.set(4, 1, 'Indicadores del periodo', 'seccion'); R.rango(4, 2, 4, 8, 'seccion'); R.altos[4] = 24;
+    // --- Encabezado ---
+    g.rect(0, 0, W, 86, C.ink);
+    g.rect(0, 86, W, 3, C.menta);
+    g.texto('Reporte mensual', M, 40, 22, { b:1, color:C.blanco });
+    g.texto(`Periodo: ${info.periodoTexto}`, M, 60, 9.5, { color:C.subt });
+    g.texto(`Generado el ${info.generadoTexto}`, M, 73, 7.5, { color:[140, 160, 185] });
+    g.texto('RECKLY', W - M, 40, 12, { b:1, alin:'d', color:C.menta });
+    g.texto('Informe financiero personal', W - M, 53, 7.5, { alin:'d', color:[140, 160, 185] });
+
+    // --- Indicadores ---
+    let y = 106;
+    const kw = (CW - 30) / 4, kh = 64;
     const kpis = [
-      ['Saldo inicial', saldoIni, 'kpiDinero'], ['Ingresos', totIng, 'kpiDinero'], ['Egresos', totEgr, 'kpiDinero'], ['Saldo final', saldoFin, 'kpiDinero'],
-      ['Flujo neto (ingresos − egresos)', r2(totIng - totEgr), 'kpiDinero'], ['Rendimientos', rend, 'kpiDinero'], ['Tasa de ahorro', tasaAhorro, 'kpiPct'], ['Movimientos registrados', movs.length, 'kpiEntero']
+      ['SALDO INICIAL', dinero(sIni), C.ink, `Rendimientos ${dinero(rend, { sinDecimales:1 })}`],
+      ['INGRESOS', dinero(totIng), C.mentaOsc, `${ingresos.length} movimiento${ingresos.length === 1 ? '' : 's'}`],
+      ['EGRESOS', dinero(totEgr), C.rojo, `Tasa de ahorro ${pct(ahorro)}`],
+      ['SALDO FINAL', dinero(sFin), C.ink, `Variación ${variacion >= 0 ? '+' : ''}${pct(variacion)}`]
     ];
-    // Tarjetas de indicadores: 4 por fila, cada una de 2 columnas.
-    kpis.forEach(([label, valor, st], i)=>{
-      const fila = i < 4 ? 6 : 9, col = 1 + (i % 4) * 2;
-      R.set(fila, col, label, 'kpiLabel'); R.set(fila, col + 1, null, 'kpiFondo');
-      R.set(fila + 1, col, valor, st); R.set(fila + 1, col + 1, null, 'kpiFondo');
-      R.unir(fila, col, fila, col + 1); R.unir(fila + 1, col, fila + 1, col + 1);
+    kpis.forEach(([l, v, color, sub], i)=>{
+      const x = M + i * (kw + 10);
+      g.redondo(x, y, kw, kh, 6, C.papel);
+      g.rect(x, y + 8, 3, kh - 16, i === 3 ? C.mentaOsc : C.menta);
+      g.texto(l, x + 12, y + 18, 7, { b:1, color:C.gris });
+      g.ajustado(v, x + 12, y + 38, 14, 9, kw - 20, { b:1, color });
+      g.texto(sub, x + 12, y + 53, 7, { color:C.gris, max:kw - 20 });
     });
-    R.altos[5] = 6; R.altos[6] = 20; R.altos[7] = 28; R.altos[8] = 8; R.altos[9] = 20; R.altos[10] = 28;
-    if(ajustes !== 0) R.set(11, 1, `Incluye ajustes manuales de saldo por ${ajustes > 0 ? '+' : '−'}$ ${Math.abs(ajustes).toLocaleString('es-CO', {minimumFractionDigits:2})} hechos al editar cuentas.`, 'nota');
-    if(ajustes !== 0) R.unir(11, 1, 11, 8);
-
-    let f = 13;
-    R.set(f, 1, 'Estado de cuentas', 'seccion'); R.rango(f, 2, f, 8, 'seccion'); R.altos[f] = 24; f++;
-    R.fila(f, 1, ['Cuenta', 'Saldo inicial', 'Ingresos', 'Egresos', 'Rendimientos', 'Ajustes', 'Saldo final', 'Variación'], ['th', 'thDer', 'thDer', 'thDer', 'thDer', 'thDer', 'thDer', 'thDer']);
-    R.altos[f] = 22; const filaThCuentas = f; f++;
-    cuentas.forEach(c=>{
-      const variacion = c.inicial !== 0 ? (c.final - c.inicial) / Math.abs(c.inicial) : 0;
-      R.fila(f, 1, [c.nombre + (c.incluida ? '' : '  (fuera del total)'), c.inicial, c.ingresos, c.egresos, c.rendimientos, c.ajustes, c.final, variacion],
-        ['tdBold', 'tdDinero', 'tdVerde', 'tdRojo', 'tdVerde', 'tdDinero', 'tdDinero', 'tdPct']);
-      f++;
-    });
-    if(!cuentas.length){ R.set(f, 1, 'No hay cuentas registradas.', 'nota'); f++; }
-    const varTot = saldoIni !== 0 ? (saldoFin - saldoIni) / Math.abs(saldoIni) : 0;
-    R.fila(f, 1, ['Total', saldoIni, suma(cuentas, c=>c.ingresos), suma(cuentas, c=>c.egresos), rend, ajustes, saldoFin, varTot],
-      ['totLabel', 'totDinero', 'totDinero', 'totDinero', 'totDinero', 'totDinero', 'totDinero', 'totPct']);
-    const filaTotCuentas = f;
-    f += 2;
-
-    // Egresos por categoría (resumen) con barra de datos.
-    R.set(f, 1, 'Egresos por categoría', 'seccion'); R.rango(f, 2, f, 8, 'seccion'); R.altos[f] = 24; f++;
-    R.fila(f, 1, ['Categoría', 'Total', 'Participación', 'Nº'], ['th', 'thDer', 'thDer', 'thDer']); R.altos[f] = 22; f++;
-    const iniCatE = f;
-    catEgr.forEach(x=>{ R.fila(f, 1, [x.nombre, x.total, totEgr ? x.total / totEgr : 0, x.n], ['td', 'tdDinero', 'tdPct', 'tdEntero']); f++; });
-    if(!catEgr.length){ R.set(f, 1, 'Sin egresos en el periodo.', 'nota'); f++; }
-    else R.barras.push({ sqref: `C${iniCatE}:C${f - 1}`, color: C.menta });
-    const finCatE = f - 1;
-    R.fila(f, 1, ['Total egresos', totEgr, totEgr ? 1 : 0, egresos.length], ['totLabel', 'totDinero', 'totPct', 'totEntero']); f += 2;
-
-    R.set(f, 1, 'Ingresos por categoría', 'seccion'); R.rango(f, 2, f, 8, 'seccion'); R.altos[f] = 24; f++;
-    R.fila(f, 1, ['Categoría', 'Total', 'Participación', 'Nº'], ['th', 'thDer', 'thDer', 'thDer']); R.altos[f] = 22; f++;
-    const iniCatI = f;
-    catIng.forEach(x=>{ R.fila(f, 1, [x.nombre, x.total, totIng ? x.total / totIng : 0, x.n], ['td', 'tdDinero', 'tdPct', 'tdEntero']); f++; });
-    if(!catIng.length){ R.set(f, 1, 'Sin ingresos en el periodo.', 'nota'); f++; }
-    else R.barras.push({ sqref: `C${iniCatI}:C${f - 1}`, color: '4F7CFF' });
-    R.fila(f, 1, ['Total ingresos', totIng, totIng ? 1 : 0, ingresos.length], ['totLabel', 'totDinero', 'totPct', 'totEntero']); f += 2;
-    R.set(f, 1, 'Los rendimientos de las cuentas se suman al saldo cada día y no se cuentan como ingresos registrados. Los pagos de tarjeta de crédito aparecen como egresos de la cuenta desde la que se pagaron.', 'nota');
-    R.unir(f, 1, f, 8); R.altos[f] = 30;
-
-    // ===== Hoja 2: Gráficos =====
-    const G = new Hoja('Gráficos'); hojas.push(G);
-    G.anchos = [3, 14, 14, 14, 14, 14, 14, 3, 14, 14, 14, 14, 14, 14];
-    encabezado(G, 'Gráficos del periodo', sub, 14);
-    const qR = "'Resumen'";
-    const graficos = [];
-    if(catEgr.length){
-      graficos.push({ tipo:'barras', ancla:{ c1:1, r1:4, c2:7, r2:24 }, xml: graficoBarras({
-        titulo:'Egresos por categoría', serie:'Egresos', etiquetas: catEgr.map(x=>x.nombre), valores: catEgr.map(x=>x.total),
-        colores: catEgr.map(x=>(colorCat[x.nombre] || C.mentaOsc).replace('#', '').toUpperCase()),
-        fCat: `${qR}!$A$${iniCatE}:$A$${finCatE}`, fVal: `${qR}!$B$${iniCatE}:$B$${finCatE}` }) });
+    y += kh + 12;
+    // Franja: flujo neto y ajustes
+    g.redondo(M, y, CW, 22, 5, C.mentaSuave);
+    const neto = r2(totIng - totEgr);
+    let xr = M + 12;
+    xr += g.texto('Flujo neto del periodo:', xr, y + 14.5, 8, { color:C.inkSoft }) + 5;
+    xr += g.texto(dinero(neto, { signo:1 }), xr, y + 14.5, 8, { b:1, color: neto >= 0 ? C.mentaOsc : C.rojo }) + 16;
+    xr += g.texto('Movimientos registrados:', xr, y + 14.5, 8, { color:C.inkSoft }) + 5;
+    xr += g.texto(String(movs.length), xr, y + 14.5, 8, { b:1 }) + 16;
+    if(ajus !== 0){
+      xr += g.texto('Ajustes manuales de saldo:', xr, y + 14.5, 8, { color:C.inkSoft }) + 5;
+      g.texto(dinero(ajus, { signo:1 }), xr, y + 14.5, 8, { b:1 });
     }
-    if(cuentas.length){
-      const a = filaThCuentas + 1, b = filaTotCuentas - 1;
-      graficos.push({ tipo:'columnas', ancla:{ c1:8, r1:4, c2:14, r2:24 }, xml: graficoColumnas({
-        titulo:'Ingresos y egresos por cuenta', etiquetas: cuentas.map(c=>c.nombre), fCat: `${qR}!$A$${a}:$A$${b}`,
-        series:[ { nombre:'Ingresos', color:C.mentaOsc, valores: cuentas.map(c=>c.ingresos), f:`${qR}!$C$${a}:$C$${b}` },
-                 { nombre:'Egresos', color:'F87171', valores: cuentas.map(c=>c.egresos), f:`${qR}!$D$${a}:$D$${b}` } ] }) });
-    }
+    y += 22 + 20;
 
-    // ===== Hoja 3: Flujo diario =====
-    const D = new Hoja('Flujo diario'); hojas.push(D);
-    D.anchos = [16, 17, 17, 17, 19];
-    encabezado(D, 'Flujo diario', sub, 5);
-    D.fila(4, 1, ['Fecha', 'Ingresos', 'Egresos', 'Neto del día', 'Saldo total al cierre'], ['th', 'thDer', 'thDer', 'thDer', 'thDer']); D.altos[4] = 22; D.congelar = 4;
-    let fd = 5;
-    info.diario.forEach(d=>{
-      D.fila(fd, 1, [d.fecha, d.ingresos, d.egresos, r2(d.ingresos - d.egresos), d.saldo], ['tdFecha', 'tdVerde', 'tdRojo', 'tdDinero', 'tdDinero']); fd++;
-    });
-    D.fila(fd, 1, ['Total', suma(info.diario, d=>d.ingresos), suma(info.diario, d=>d.egresos), r2(suma(info.diario, d=>d.ingresos) - suma(info.diario, d=>d.egresos)), saldoFin],
-      ['totLabel', 'totDinero', 'totDinero', 'totDinero', 'totDinero']);
-    if(info.diario.length){
-      const qD = "'Flujo diario'";
-      graficos.push({ tipo:'linea', ancla:{ c1:1, r1:25, c2:14, r2:44 }, xml: graficoLinea({
-        titulo:'Saldo total al cierre de cada día', serie:'Saldo total',
-        etiquetas: info.diario.map(d=>d.etiqueta), valores: info.diario.map(d=>d.saldo),
-        fCat: `${qD}!$A$5:$A$${fd - 1}`, fVal: `${qD}!$E$5:$E$${fd - 1}` }) });
-    }
-    G.graficos = graficos;
-    if(!graficos.length){ G.set(5, 2, 'No hay datos suficientes para graficar en este periodo.', 'nota'); G.unir(5, 2, 5, 10); }
-
-    // ===== Hoja 4: Movimientos =====
-    const M = new Hoja('Movimientos'); hojas.push(M);
-    M.anchos = [17, 10, 20, 18, 40, 16, 16];
-    encabezado(M, 'Movimientos del periodo', sub, 7);
-    M.fila(4, 1, ['Fecha', 'Tipo', 'Cuenta', 'Categoría', 'Descripción', 'Ingreso', 'Egreso'], ['th', 'th', 'th', 'th', 'th', 'thDer', 'thDer']); M.altos[4] = 22; M.congelar = 4;
-    let fm = 5;
-    movs.forEach(m=>{
-      M.fila(fm, 1, [m.fecha, m.tipo, m.cuenta, m.categoria || 'Sin categoría', m.descripcion || '', m.tipo === 'Ingreso' ? m.monto : null, m.tipo === 'Egreso' ? m.monto : null],
-        ['tdFechaHora', 'td', 'td', 'td', 'td', 'tdVerde', 'tdRojo']); fm++;
-    });
-    if(movs.length) M.filtro = `A4:G${fm - 1}`;
-    else { M.set(fm, 1, 'No hay movimientos en este periodo.', 'nota'); fm++; }
-    M.fila(fm, 1, ['Total', '', '', '', `${movs.length} movimientos`, totIng, totEgr], ['totLabel', 'totVacio', 'totVacio', 'totVacio', 'totLabel', 'totDinero', 'totDinero']);
-
-    // ===== Hoja 5: Categorías =====
-    const K = new Hoja('Categorías'); hojas.push(K);
-    K.anchos = [24, 17, 14, 10, 17, 17];
-    encabezado(K, 'Análisis por categoría', sub, 6);
-    let fk = 4;
-    [['Egresos', catEgr, totEgr, C.menta], ['Ingresos', catIng, totIng, '4F7CFF']].forEach(([titulo, lista, total, color])=>{
-      K.set(fk, 1, titulo, 'seccion'); K.rango(fk, 2, fk, 6, 'seccion'); K.altos[fk] = 24; fk++;
-      K.fila(fk, 1, ['Categoría', 'Total', 'Participación', 'Nº', 'Promedio', 'Mayor movimiento'], ['th', 'thDer', 'thDer', 'thDer', 'thDer', 'thDer']); K.altos[fk] = 22; fk++;
-      const ini = fk;
-      lista.forEach(x=>{ K.fila(fk, 1, [x.nombre, x.total, total ? x.total / total : 0, x.n, r2(x.total / x.n), x.mayor], ['td', 'tdDinero', 'tdPct', 'tdEntero', 'tdDinero', 'tdDinero']); fk++; });
-      if(lista.length) K.barras.push({ sqref: `C${ini}:C${fk - 1}`, color });
-      else { K.set(fk, 1, `Sin ${titulo.toLowerCase()} en el periodo.`, 'nota'); fk++; }
-      const n = lista.reduce((a, x)=>a + x.n, 0);
-      K.fila(fk, 1, ['Total', total, total ? 1 : 0, n, n ? r2(total / n) : 0, lista.reduce((a, x)=>Math.max(a, x.mayor), 0)], ['totLabel', 'totDinero', 'totPct', 'totEntero', 'totDinero', 'totDinero']);
-      fk += 2;
-    });
-
-    // ===== Hoja 6: Tarjetas (si hay) =====
-    if(info.tarjetas && info.tarjetas.length){
-      const T = new Hoja('Tarjetas'); hojas.push(T);
-      T.anchos = [17, 22, 18, 40, 17, 17];
-      encabezado(T, 'Tarjetas de crédito', sub, 6);
-      T.set(4, 1, 'Estado de cupos', 'seccion'); T.rango(4, 2, 4, 6, 'seccion'); T.altos[4] = 24;
-      T.fila(5, 1, ['Tarjeta', 'Cupo disponible inicial', 'Compras', 'Pagos', 'Cupo disponible final', 'Variación'], ['th', 'thDer', 'thDer', 'thDer', 'thDer', 'thDer']); T.altos[5] = 22;
-      let ft = 6;
-      info.tarjetas.forEach(t=>{
-        T.fila(ft, 1, [t.nombre, t.inicial, t.compras, t.pagos, t.final, r2(t.final - t.inicial)], ['tdBold', 'tdDinero', 'tdRojo', 'tdVerde', 'tdDinero', 'tdDinero']); ft++;
+    // --- Estado de cuentas ---
+    seccion('Estado de cuentas', M, y, CW, `${cuentas.length} cuenta${cuentas.length === 1 ? '' : 's'}`);
+    y += 12;
+    const cols = [ ['Cuenta', 148, 'i'], ['Saldo inicial', 70, 'd'], ['Ingresos', 64, 'd'], ['Egresos', 64, 'd'], ['Rend. / ajustes', 64, 'd'], ['Saldo final', 72, 'd'], ['Var.', 45, 'd'] ];
+    function filaTabla(valores, yy, opc){
+      let x = M;
+      cols.forEach(([, w, al], i)=>{
+        const v = valores[i]; if(v == null || v === '') { x += w; return; }
+        const o = Object.assign({ alin:al === 'd' ? 'd' : 'i', max:w - 10 }, opc, (opc && opc.colores && opc.colores[i]) ? { color:opc.colores[i] } : {});
+        g.texto(v, al === 'd' ? x + w - 6 : x + 6, yy, opc && opc.tam || 7.5, o);
+        x += w;
       });
-      T.fila(ft, 1, ['Total', suma(info.tarjetas, t=>t.inicial), suma(info.tarjetas, t=>t.compras), suma(info.tarjetas, t=>t.pagos), suma(info.tarjetas, t=>t.final), r2(suma(info.tarjetas, t=>t.final) - suma(info.tarjetas, t=>t.inicial))],
-        ['totLabel', 'totDinero', 'totDinero', 'totDinero', 'totDinero', 'totDinero']);
-      ft += 2;
-      T.set(ft, 1, 'Movimientos de tarjetas', 'seccion'); T.rango(ft, 2, ft, 6, 'seccion'); T.altos[ft] = 24; ft++;
-      T.fila(ft, 1, ['Fecha', 'Tarjeta', 'Categoría', 'Descripción', 'Compra', 'Pago'], ['th', 'th', 'th', 'th', 'thDer', 'thDer']); T.altos[ft] = 22; ft++;
-      const mtc = info.movimientosTC || [];
-      mtc.forEach(m=>{
-        T.fila(ft, 1, [m.fecha, m.tarjeta, m.tipo === 'Compra' ? (m.categoria || 'Sin categoría') : 'Pago', m.descripcion || '', m.tipo === 'Compra' ? m.monto : null, m.tipo === 'Pago' ? m.monto : null],
-          ['tdFechaHora', 'td', 'td', 'td', 'tdRojo', 'tdVerde']); ft++;
-      });
-      if(!mtc.length){ T.set(ft, 1, 'No hay movimientos de tarjetas en este periodo.', 'nota'); ft++; }
-      T.fila(ft, 1, ['Total', '', '', `${mtc.length} movimientos`, suma(mtc.filter(m=>m.tipo === 'Compra')), suma(mtc.filter(m=>m.tipo === 'Pago'))],
-        ['totLabel', 'totVacio', 'totVacio', 'totLabel', 'totDinero', 'totDinero']);
     }
+    g.rect(M, y, CW, 16, C.mentaOsc);
+    filaTabla(cols.map(c=>c[0]), y + 11, { b:1, color:C.blanco, tam:7.3 });
+    y += 16;
+    let listaC = cuentas.slice();
+    if(listaC.length > 7){ // las más grandes y el resto agrupado
+      listaC.sort((a, b)=>Math.abs(b.final) - Math.abs(a.final));
+      const resto = listaC.slice(6);
+      listaC = listaC.slice(0, 6).concat([{ nombre:`Otras ${resto.length} cuentas`, inicial:suma(resto, c=>c.inicial), ingresos:suma(resto, c=>c.ingresos), egresos:suma(resto, c=>c.egresos), rendimientos:suma(resto, c=>c.rendimientos), ajustes:suma(resto, c=>c.ajustes), final:suma(resto, c=>c.final), incluida:true }]);
+    }
+    const cel = v => v ? dinero(v) : '–';
+    listaC.forEach((c, i)=>{
+      if(i % 2) g.rect(M, y, CW, 15, C.papel);
+      const v = c.inicial !== 0 ? (c.final - c.inicial) / Math.abs(c.inicial) : 0;
+      filaTabla([c.nombre + (c.incluida ? '' : ' (fuera del total)'), cel(c.inicial), cel(c.ingresos), cel(c.egresos), cel(r2(c.rendimientos + c.ajustes)), cel(c.final), c.inicial ? pct(v) : '–'], y + 10.5,
+        { colores:[C.ink, C.inkSoft, C.mentaOsc, C.rojo, C.inkSoft, C.ink, v < 0 ? C.rojo : C.inkSoft], b:0 });
+      y += 15;
+    });
+    if(!listaC.length){ g.texto('No hay cuentas registradas.', M + 6, y + 10.5, 7.5, { color:C.gris }); y += 15; }
+    g.rect(M, y, CW, 17, C.mentaSuave); g.linea(M, y, M + CW, y, C.mentaOsc, 1);
+    filaTabla(['Total', cel(sIni), cel(suma(cuentas, c=>c.ingresos)), cel(suma(cuentas, c=>c.egresos)), cel(r2(rend + ajus)), cel(sFin), sIni ? pct(variacion) : '–'], y + 11.5, { b:1 });
+    y += 17 + 22;
 
-    // ---------- Ensamble del paquete ----------
-    const archivos = [];
-    const tipos = ['<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>', '<Default Extension="xml" ContentType="application/xml"/>',
-      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
-      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
-      '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>',
-      '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'];
-    let nGrafico = 0;
-    hojas.forEach((h, i)=>{
-      const n = i + 1;
-      tipos.push(`<Override PartName="/xl/worksheets/sheet${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`);
-      let rel = '';
-      if(h.graficos.length){
-        rel = 'rId1';
-        archivos.push({ nombre:`xl/worksheets/_rels/sheet${n}.xml.rels`, datos:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-          `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing${n}.xml"/></Relationships>` });
-        archivos.push({ nombre:`xl/drawings/drawing${n}.xml`, datos: dibujoXml(h.graficos.map(g=>g.ancla)) });
-        tipos.push(`<Override PartName="/xl/drawings/drawing${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`);
-        const rels = h.graficos.map((g, j)=>{
-          nGrafico++;
-          archivos.push({ nombre:`xl/charts/chart${nGrafico}.xml`, datos: g.xml });
-          tipos.push(`<Override PartName="/xl/charts/chart${nGrafico}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`);
-          return `<Relationship Id="rId${j + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart${nGrafico}.xml"/>`;
-        }).join('');
-        archivos.push({ nombre:`xl/drawings/_rels/drawing${n}.xml.rels`, datos:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + rels + '</Relationships>' });
+    // --- Gráficos: egresos por categoría (izq.) y evolución del saldo (der.) ---
+    const wl = 292, wr = CW - wl - 18, xr0 = M + wl + 18, yG = y;
+    seccion('Egresos por categoría', M, y, wl, totEgr ? dinero(totEgr) : '');
+    seccion('Evolución del saldo total', xr0, y, wr, '');
+    let yl = y + 14;
+    const cats = agrupar(egresos);
+    let barras = cats.slice(0, 8);
+    if(cats.length > 8) barras = cats.slice(0, 7).concat([{ nombre:`Otras (${cats.length - 7})`, total:suma(cats.slice(7), x=>x.total), color:[148, 163, 184] }]);
+    const maxB = barras.reduce((a, x)=>Math.max(a, x.total), 0) || 1;
+    const etq = 78, colMonto = 96, anchoB = wl - etq - colMonto - 4;
+    if(!barras.length){ g.texto('Sin egresos en el periodo.', M, yl + 12, 8, { color:C.gris }); }
+    barras.forEach(x=>{
+      g.texto(x.nombre, M, yl + 9, 7.5, { max:etq - 6, color:C.inkSoft });
+      g.redondo(M + etq, yl + 2, anchoB, 9, 2.5, C.papel);
+      const wB = Math.max(2.5, anchoB * x.total / maxB);
+      g.redondo(M + etq, yl + 2, wB, 9, 2.5, x.color || hex(colorCat[x.nombre]));
+      g.texto(`${dinero(x.total, { sinDecimales:1 })}  ·  ${totEgr ? Math.round(x.total / totEgr * 100) : 0}%`, M + wl, yl + 9.5, 7.3, { alin:'d', color:C.ink });
+      yl += 16;
+    });
+
+    // Línea del saldo total (área suave + línea)
+    const ch = { x: xr0 + 40, y: y + 18, w: wr - 46, h: 92 };
+    if(diario.length >= 2){
+      const vals = diario.map(d=>d.saldo);
+      let mn = Math.min(...vals), mx = Math.max(...vals);
+      if(mx === mn){ mx += Math.abs(mx) * 0.05 || 1; mn -= Math.abs(mn) * 0.05 || 1; }
+      const pad = (mx - mn) * 0.12; mn -= pad; mx += pad;
+      const px = i => ch.x + ch.w * i / (vals.length - 1), py = v => ch.y + ch.h - (v - mn) / (mx - mn) * ch.h;
+      for(let k = 0; k <= 3; k++){
+        const v = mn + (mx - mn) * k / 3, yy = py(v);
+        g.linea(ch.x, yy, ch.x + ch.w, yy, C.linea, 0.5);
+        g.texto(compacto(v), ch.x - 5, yy + 2.5, 6.3, { alin:'d', color:C.gris });
       }
-      archivos.push({ nombre:`xl/worksheets/sheet${n}.xml`, datos: h.xml(rel) });
+      const pts = vals.map((v, i)=>[px(i), py(v)]);
+      g.poli([[ch.x, ch.y + ch.h]].concat(pts, [[ch.x + ch.w, ch.y + ch.h]]), null, 0, [214, 245, 235]);
+      g.poli(pts, C.mentaOsc, 1.6);
+      g.circulo(pts[pts.length - 1][0], pts[pts.length - 1][1], 2.6, C.mentaOsc);
+      g.texto(diario[0].etiqueta, ch.x, ch.y + ch.h + 10, 6.5, { color:C.gris });
+      g.texto(diario[diario.length - 1].etiqueta, ch.x + ch.w, ch.y + ch.h + 10, 6.5, { alin:'d', color:C.gris });
+      // Máximo y mínimo del periodo
+      const iMax = vals.indexOf(Math.max(...vals)), iMin = vals.indexOf(Math.min(...vals));
+      g.texto(`Máximo ${dinero(vals[iMax], { sinDecimales:1 })} (${diario[iMax].etiqueta})   ·   Mínimo ${dinero(vals[iMin], { sinDecimales:1 })} (${diario[iMin].etiqueta})`, xr0, ch.y + ch.h + 22, 6.5, { color:C.inkSoft, max:wr });
+    } else {
+      g.texto('Sin datos suficientes para graficar.', xr0, y + 30, 8, { color:C.gris });
+    }
+    // Ingresos por categoría (las 3 principales) debajo de la línea
+    let yi = ch.y + ch.h + 38;
+    g.texto('Principales ingresos', xr0, yi, 8, { b:1, color:C.inkSoft });
+    yi += 4;
+    const cIng = agrupar(ingresos).slice(0, 3);
+    if(!cIng.length){ g.texto('Sin ingresos en el periodo.', xr0, yi + 10, 7.3, { color:C.gris }); }
+    cIng.forEach(x=>{
+      yi += 11;
+      g.circulo(xr0 + 3, yi - 2.5, 2.4, hex(colorCat[x.nombre]) || C.azul);
+      g.texto(x.nombre, xr0 + 10, yi, 7.3, { color:C.inkSoft, max:wr - 100 });
+      g.texto(`${dinero(x.total, { sinDecimales:1 })}  ·  ${totIng ? Math.round(x.total / totIng * 100) : 0}%`, xr0 + wr, yi, 7.3, { alin:'d' });
     });
-    const iso = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
-    archivos.unshift(
-      { nombre:'[Content_Types].xml', datos:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' + tipos.join('') + '</Types>' },
-      { nombre:'_rels/.rels', datos:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
-        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>' +
-        '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>' },
-      { nombre:'docProps/core.xml', datos:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
-        `<dc:title>${xml('Reckly · Reporte mensual · ' + info.periodoTexto)}</dc:title><dc:creator>Reckly</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${iso}</dcterms:created></cp:coreProperties>` },
-      { nombre:'docProps/app.xml', datos:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Reckly</Application></Properties>' },
-      { nombre:'xl/workbook.xml', datos:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
-        '<bookViews><workbookView activeTab="0"/></bookViews><sheets>' + hojas.map((h, i)=>`<sheet name="${xml(h.nombre)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('') + '</sheets>' +
-        (hojas.some(h=>h.filtro) ? '<definedNames>' + hojas.map((h, i)=>h.filtro ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${xml(h.nombre)}'!$${h.filtro.replace(/([A-Z]+)(\d+):([A-Z]+)(\d+)/, '$1$$$2:$$$3$$$4')}</definedName>` : '').join('') + '</definedNames>' : '') +
-        '</workbook>' },
-      { nombre:'xl/_rels/workbook.xml.rels', datos:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-        hojas.map((h, i)=>`<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') +
-        `<Relationship Id="rId${hojas.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
-      { nombre:'xl/styles.xml', datos: stylesXml() }
-    );
-    return zip(archivos);
+    y = Math.max(yl, yi + 6, yG + 40) + 16;
+
+    // --- Tarjetas de crédito (si hay) ---
+    const tarjetas = info.tarjetas || [];
+    if(tarjetas.length){
+      const mtc = info.movimientosTC || [];
+      seccion('Tarjetas de crédito', M, y, CW, `${mtc.length} movimiento${mtc.length === 1 ? '' : 's'}`);
+      y += 12;
+      const ct = [['Tarjeta', 170, 'i'], ['Cupo disponible inicial', 95, 'd'], ['Compras', 80, 'd'], ['Pagos', 80, 'd'], ['Cupo disponible final', 102, 'd']];
+      let x = M;
+      g.rect(M, y, CW, 15, C.mentaOsc);
+      ct.forEach(([t, w, al])=>{ g.texto(t, al === 'd' ? x + w - 6 : x + 6, y + 10.5, 7.3, { b:1, color:C.blanco, alin:al === 'd' ? 'd' : 'i' }); x += w; });
+      y += 15;
+      tarjetas.slice(0, 4).forEach((t, i)=>{
+        if(i % 2) g.rect(M, y, CW, 14, C.papel);
+        let xx = M;
+        [[t.nombre, C.ink], [dinero(t.inicial), C.inkSoft], [t.compras ? dinero(t.compras) : '–', C.rojo], [t.pagos ? dinero(t.pagos) : '–', C.mentaOsc], [dinero(t.final), C.ink]].forEach(([v, color], j)=>{
+          const [, w, al] = ct[j];
+          g.texto(v, al === 'd' ? xx + w - 6 : xx + 6, y + 10, 7.5, { color, alin:al === 'd' ? 'd' : 'i', max:w - 10 }); xx += w;
+        });
+        y += 14;
+      });
+      y += 18;
+    }
+
+    // --- Movimientos ---
+    const limite = H - 50;
+    const filasDisp = Math.max(0, Math.floor((limite - (y + 28)) / 13));
+    let lista = movs.slice(), nota;
+    if(lista.length > filasDisp){
+      lista = lista.slice().sort((a, b)=>b.monto - a.monto).slice(0, filasDisp).sort((a, b)=>a.fecha - b.fecha);
+      nota = `Los ${lista.length} más importantes de ${movs.length}`;
+    } else nota = `${movs.length} movimiento${movs.length === 1 ? '' : 's'}`;
+    seccion('Movimientos del periodo', M, y, CW, nota);
+    y += 12;
+    const cm = [['Fecha', 50, 'i'], ['Cuenta', 92, 'i'], ['Categoría', 94, 'i'], ['Descripción', 196, 'i'], ['Monto', 95, 'd']];
+    let x = M;
+    g.rect(M, y, CW, 15, C.mentaOsc);
+    cm.forEach(([t, w, al])=>{ g.texto(t, al === 'd' ? x + w - 6 : x + 6, y + 10.5, 7.3, { b:1, color:C.blanco, alin:al === 'd' ? 'd' : 'i' }); x += w; });
+    y += 15;
+    if(!lista.length){ g.texto('No hay movimientos en este periodo.', M + 6, y + 10, 7.5, { color:C.gris }); y += 13; }
+    const dd = f => `${String(f.getDate()).padStart(2, '0')}/${String(f.getMonth() + 1).padStart(2, '0')}`;
+    lista.forEach((m, i)=>{
+      if(i % 2) g.rect(M, y, CW, 13, C.papel);
+      const esIng = m.tipo === 'Ingreso';
+      const vals = [[dd(m.fecha), C.inkSoft], [m.cuenta, C.ink], [m.categoria || 'Sin categoría', C.inkSoft], [m.descripcion || '—', C.inkSoft], [(esIng ? '+' : '-') + dinero(m.monto), esIng ? C.mentaOsc : C.rojo]];
+      let xx = M;
+      vals.forEach(([v, color], j)=>{
+        const [, w, al] = cm[j];
+        g.texto(v, al === 'd' ? xx + w - 6 : xx + 6, y + 9.3, 7.2, { color, alin:al === 'd' ? 'd' : 'i', max:w - 10, b: j === 4 ? 1 : 0 }); xx += w;
+      });
+      y += 13;
+    });
+
+    // --- Pie de página ---
+    g.linea(M, H - 34, W - M, H - 34, C.linea, 0.6);
+    g.texto('Reckly · Los rendimientos se suman al saldo cada día y no se cuentan como ingresos. Los pagos de tarjeta figuran como egresos de la cuenta que pagó.', M, H - 22, 6.3, { color:C.gris, max:CW - 70 });
+    g.texto('Página 1 de 1', W - M, H - 22, 6.3, { alin:'d', color:C.gris });
+
+    return armarPdf(g.ops.join('\n'), 'Reckly · Reporte mensual · ' + info.periodoTexto);
   }
 
-  window.RecklyReporte = Object.freeze({ construir });
+  window.RecklyReporte = Object.freeze({ construir, tipo: 'application/pdf', extension: 'pdf' });
 })();

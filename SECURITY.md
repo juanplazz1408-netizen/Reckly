@@ -117,12 +117,13 @@ Controles implementados en esa entrada, y obligatorios para cualquier futura:
     - Las filas de antes de existir la columna G no tienen id y no se tocan: no hay forma segura de identificarlas. Saldos igual refleja el saldo corregido.
 - **Respaldo de Chart.js:** si `vendor/chart.umd.min.js` no está publicado, la app carga esa misma versión desde cdnjs. La CSP solo permite esa URL exacta, y se exige el mismo hash SRI, así que un archivo distinto no se ejecuta.
 
-### 5.0 Reporte mensual en Excel (archivo que la app genera)
+### 5.0 Reporte mensual en PDF (archivo que la app genera)
 
-- **Se genera en el teléfono** con `reporte.js` (código propio, sin librerías externas) y no se envía a ningún servidor: solo sale del dispositivo cuando el usuario lo descarga o lo comparte.
-- **Los textos del usuario no se ejecutan en Excel**: descripciones, nombres de cuentas y categorías se escriben como texto en línea (`inlineStr`) con el XML escapado, nunca como fórmulas. Una descripción como `=HACK()` aparece como texto. No se usa ninguna fórmula en el archivo.
+- **Se genera en el teléfono** con `reporte.js` (código propio, sin librerías externas): un PDF de una sola página con texto, rectángulos y trazos vectoriales. No se envía a ningún servidor; solo sale del dispositivo cuando el usuario lo descarga o lo comparte.
+- **El PDF no tiene contenido activo**: sin JavaScript, formularios, enlaces, archivos adjuntos ni fuentes incrustadas (usa Helvetica, estándar de todo lector de PDF).
+- **Los textos del usuario se escapan**: descripciones, cuentas y categorías se convierten a la codificación WinAnsi y los caracteres especiales del PDF (`(`, `)`, `\`) se escapan, así que un texto no puede romper ni inyectar instrucciones en el archivo. Lo que no se puede representar (emojis, otros alfabetos) se omite.
 - **Contiene todo el detalle financiero del periodo** (saldos, movimientos y descripciones). El aviso y la descarga solo ocurren con la app desbloqueada; el archivo descargado queda bajo la responsabilidad del usuario, como una copia de seguridad sin cifrar.
-- **Se probó abriéndolo en Microsoft Excel** sin que pidiera reparar el archivo, con datos normales y con un periodo vacío.
+- **Se probó** abriéndolo con el lector de PDF de Windows: con datos normales, con un periodo vacío y con 12 cuentas y 180 movimientos, siempre en una sola página.
 
 ### 5.1 Carga de configuración local (prototype pollution)
 

@@ -1805,7 +1805,7 @@
   };
   document.getElementById('cancelSettings').onclick = ()=>toggleOverlay('overlaySettings', false);
 
-  // ---------- Reporte mensual (Excel) ----------
+  // ---------- Reporte mensual (PDF de una página) ----------
   // El usuario elige un día del mes (1–31; en meses más cortos se usa el último día). Ese
   // día se cierra el periodo [mismo día del mes anterior, día anterior] y al abrir Reckly
   // aparece el aviso. Si lo deja para después, queda pendiente en Ajustes.
@@ -1882,8 +1882,8 @@
     let bytes;
     try{ bytes = window.RecklyReporte.construir(datosReporte(p)); }
     catch(e){ showError((e && e.message) || 'Error desconocido', 'No se pudo generar el reporte'); return false; }
-    const nombre = `Reckly-reporte-${p.desde}_a_${p.hasta}.xlsx`;
-    const tipo = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const nombre = `Reckly-reporte-${p.desde}_a_${p.hasta}.pdf`;
+    const tipo = 'application/pdf';
     // En el iPhone (sobre todo con Reckly en la pantalla de inicio) una descarga directa no
     // siempre se guarda: se usa el menú Compartir del sistema (Guardar en Archivos, etc.).
     const esIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
