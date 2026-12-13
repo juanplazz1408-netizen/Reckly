@@ -117,6 +117,13 @@ Controles implementados en esa entrada, y obligatorios para cualquier futura:
     - Las filas de antes de existir la columna G no tienen id y no se tocan: no hay forma segura de identificarlas. Saldos igual refleja el saldo corregido.
 - **Respaldo de Chart.js:** si `vendor/chart.umd.min.js` no está publicado, la app carga esa misma versión desde cdnjs. La CSP solo permite esa URL exacta, y se exige el mismo hash SRI, así que un archivo distinto no se ejecuta.
 
+### 5.0 Reporte mensual en Excel (archivo que la app genera)
+
+- **Se genera en el teléfono** con `reporte.js` (código propio, sin librerías externas) y no se envía a ningún servidor: solo sale del dispositivo cuando el usuario lo descarga o lo comparte.
+- **Los textos del usuario no se ejecutan en Excel**: descripciones, nombres de cuentas y categorías se escriben como texto en línea (`inlineStr`) con el XML escapado, nunca como fórmulas. Una descripción como `=HACK()` aparece como texto. No se usa ninguna fórmula en el archivo.
+- **Contiene todo el detalle financiero del periodo** (saldos, movimientos y descripciones). El aviso y la descarga solo ocurren con la app desbloqueada; el archivo descargado queda bajo la responsabilidad del usuario, como una copia de seguridad sin cifrar.
+- **Se probó abriéndolo en Microsoft Excel** sin que pidiera reparar el archivo, con datos normales y con un periodo vacío.
+
 ### 5.1 Carga de configuración local (prototype pollution)
 
 La configuración guardada en `localStorage` se carga mediante `safeMergeSettings()`, que copia únicamente las claves de una lista blanca (`clientId`, `sheetId`, `ocultar`, `columnMap`, `tcActivado`, `gridMov`, `gridSaldos`, `estiloVersion`, `syncActivo`, `saldosHeaderDirty`) y fuerza el tipo de cada una. Se reemplazó el uso anterior de `Object.assign(settings, JSON.parse(...))`, que copiaba cualquier clave del JSON —incluida una `__proto__` maliciosa— y podía alterar el comportamiento global de la aplicación. Regla obligatoria: **nunca fusionar JSON no confiable con `Object.assign`, spread ni deep-merge sin lista blanca de claves.**
@@ -377,10 +384,10 @@ La capa 4 se marca siempre como **datos no confiables** (por ejemplo, encerrada 
 4. Si cambió `vendor/`, actualizar el `integrity` y verificar el hash contra el publicado.
 5. Si cambió el código de la bandeja, subir `BANDEJA_VERSION`.
 6. Revisar el `diff` en busca de secretos o datos personales (sección 8).
-7. Subir el número de build **en los tres lugares de `index.html`**, siempre con el mismo valor (formato `AAAA-MM-DD-NN`, debe ser mayor que el anterior):
+7. Subir el número de build **en los cuatro lugares de `index.html`**, siempre con el mismo valor (formato `AAAA-MM-DD-NN`, debe ser mayor que el anterior):
    - `data-build="…"` de `#appBuild`;
    - el texto "Reckly · build …";
-   - `app.js?v=…`.
+   - `app.js?v=…` y `reporte.js?v=…`.
 
    Y el mismo valor en `rapido.js?v=…` de `rapido.html`, para que los teléfonos no usen un formulario rápido guardado de una versión anterior.
 

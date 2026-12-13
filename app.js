@@ -91,7 +91,7 @@
   }
 
   let data = { cuentas: [], movimientos: [], tarjetas: [], movimientosTC: [], planesCuotas: [] };
-  let settings = { clientId: '', sheetId: '', ocultar: false, columnMap: {}, tcActivado: undefined };
+  let settings = { clientId: '', sheetId: '', ocultar: false, columnMap: {}, tcActivado: undefined, reporteDia: 1, reporteVisto: '', reportePendiente: '' };
   let tipoSel = 'Ingreso';
   let editingCuentaId = null;
   let editingTarjetaId = null;
@@ -603,6 +603,14 @@
       return Number.isFinite(v) && v > 0 && v <= MAX_AMOUNT ? [[String(x[0]), v]] : [];
     });
   }
+  function sanitizeAjusteHist(items){
+    if(!Array.isArray(items)) return [];
+    return items.slice(-MAX_REND_HIST).flatMap(x=>{
+      if(!Array.isArray(x) || !DIA_RE.test(String(x[0]))) return [];
+      const v = Number(x[1]);
+      return Number.isFinite(v) && v !== 0 && Math.abs(v) <= MAX_AMOUNT ? [[String(x[0]), v]] : [];
+    });
+  }
   function sanitizeData(parsed){
     const raw = parsed && typeof parsed === 'object' ? parsed : {};
     const cuentas = Array.isArray(raw.cuentas) ? raw.cuentas.slice(0,MAX_RECORDS).flatMap(c=>{
@@ -612,7 +620,9 @@
       return [{id:cleanText(c.id,40) || uid(), nombre, saldoBase:safeAmount(c.saldoBase), incluirTotal:!!c.incluirTotal, emoji:safeEmoji(c.emoji), color:safeColor(c.color), oculto:!!c.oculto, rendimiento, automaticos:sanitizeAutomaticos(c.automaticos), lastAccrual:safeDate(c.lastAccrual),
         // rendDia: último día cuyo interés ya se acreditó. Las cuentas de versiones anteriores lo toman de lastAccrual.
         rendDia: DIA_RE.test(c.rendDia || '') ? c.rendDia : dayKey(new Date(safeDate(c.lastAccrual))),
-        rendHist: sanitizeRendHist(c.rendHist)}];
+        rendHist: sanitizeRendHist(c.rendHist),
+        // Correcciones del saldo actual hechas al editar la cuenta ([día, diferencia]).
+        ajusteHist: sanitizeAjusteHist(c.ajusteHist)}];
     }) : [];
     const movimientos = Array.isArray(raw.movimientos) ? raw.movimientos.slice(0,MAX_RECORDS).flatMap(m=>{
       const cuenta = safeKey(m && m.cuenta), monto = safePositiveAmount(m && m.monto);
@@ -657,7 +667,7 @@
   // "__proto__"/"constructor"/"prototype" ni claves desconocidas — evita
   // contaminación del prototipo si algún día esta clave se escribe desde
   // fuera del propio código (defensa en profundidad).
-  const SETTINGS_ALLOWED_KEYS = ['bandejaPorAutorizar','rendHash','clientId','sheetId','ocultar','ocultarTC','ocultarGraficas','ocultarGraficasTC','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen','atajoScriptId','atajoDeploymentId','atajoLigada'];
+  const SETTINGS_ALLOWED_KEYS = ['bandejaPorAutorizar','rendHash','clientId','sheetId','ocultar','ocultarTC','ocultarGraficas','ocultarGraficasTC','columnMap','tcActivado','gridMov','gridSaldos','estiloVersion','syncActivo','saldosHeaderDirty','atajoUrl','atajoClave','atajoCuentasHash','gridResumen','atajoScriptId','atajoDeploymentId','atajoLigada','reporteDia','reporteVisto','reportePendiente'];
   const SHEET_ID_RE = /^[A-Za-z0-9_-]{20,100}$/;
   function safeMergeSettings(target, parsed){
     if(!parsed || typeof parsed !== 'object') return target;
@@ -689,6 +699,10 @@
     target.atajoCuentasHash = /^[a-z0-9]{1,16}$/.test(target.atajoCuentasHash || '') ? target.atajoCuentasHash : '';
     target.bandejaPorAutorizar = !!target.bandejaPorAutorizar;
     target.rendHash = /^[a-z0-9]{1,16}$/.test(target.rendHash || '') ? target.rendHash : '';
+    // Reporte mensual: día 1 por defecto (0 = desactivado).
+    target.reporteDia = Number.isInteger(target.reporteDia) && target.reporteDia >= 0 && target.reporteDia <= 31 ? target.reporteDia : 1;
+    target.reporteVisto = /^\d{4}-\d{2}-\d{2}$/.test(target.reporteVisto || '') ? target.reporteVisto : '';
+    target.reportePendiente = /^\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}$/.test(target.reportePendiente || '') ? target.reportePendiente : '';
     const columnMap = {};
     if(target.columnMap && typeof target.columnMap === 'object' && !Array.isArray(target.columnMap)){
       Object.keys(target.columnMap).slice(0,MAX_RECORDS).forEach(name=>{
@@ -783,6 +797,18 @@
     return s;
   }
 
+  // Saldo de una cuenta al cierre del día "d" (AAAA-MM-DD). saldoBase ya incluye todos los
+  // intereses y ajustes; se quitan los posteriores a "d" y se suman los movimientos hasta "d".
+  function saldoCuentaAlDia(c, d){
+    let s = c.saldoBase;
+    (c.rendHist || []).forEach(([k, v])=>{ if(k > d) s -= v; });
+    (c.ajusteHist || []).forEach(([k, v])=>{ if(k > d) s -= v; });
+    data.movimientos.forEach(m=>{
+      if(m.cuenta === c.nombre && dayKey(m.fecha) <= d) s += (m.tipo==='Ingreso' ? m.monto : -m.monto);
+    });
+    return redondear2(s);
+  }
+
   function cupoDisponible(nombreTarjeta){
     const t = data.tarjetas.find(t=>t.nombre===nombreTarjeta);
     if(!t) return 0;
@@ -820,7 +846,7 @@
     const dateSet = new Set();
     data.movimientos.forEach(m=> dateSet.add(dayKey(m.fecha)));
     // Cada día con abono de intereses también es un punto de la gráfica.
-    data.cuentas.forEach(c=>(c.rendHist || []).forEach(([k])=>dateSet.add(k)));
+    data.cuentas.forEach(c=>(c.rendHist || []).concat(c.ajusteHist || []).forEach(([k])=>dateSet.add(k)));
     const hoy = dayKey(new Date());
     dateSet.add(hoy);
     let dateList = Array.from(dateSet).sort();
@@ -831,18 +857,8 @@
     }
     const series = {};
     data.cuentas.forEach(c=>{
-      const hist = c.rendHist || [];
-      series[c.nombre] = dateList.map(d=>{
-        // saldoBase ya incluye todos los intereses; se restan los acreditados después de "d"
-        // para que la gráfica muestre cómo fue creciendo el saldo día a día.
-        let s = c.saldoBase;
-        hist.forEach(([k, v])=>{ if(k > d) s -= v; });
-        data.movimientos.forEach(m=>{
-          if(m.cuenta!==c.nombre) return;
-          if(dayKey(m.fecha) <= d) s += (m.tipo==='Ingreso' ? m.monto : -m.monto);
-        });
-        return Math.round(s);
-      });
+      // Intereses y ajustes se ven el día en que ocurrieron: la gráfica muestra la evolución real.
+      series[c.nombre] = dateList.map(d=>Math.round(saldoCuentaAlDia(c, d)));
     });
     return { labels: dateList, series };
   }
@@ -1245,6 +1261,8 @@
         const siguiente = sumarDias(dia, 1);
         let saldo = c.saldoBase;            // saldo al cierre de "dia"
         movs.forEach(([k, v])=>{ if(k <= dia) saldo += v; });
+        // Un ajuste hecho después de "dia" no existía ese día: no genera interés retroactivo.
+        (c.ajusteHist || []).forEach(([k, v])=>{ if(k > dia) saldo -= v; });
         const interes = saldo > 0 ? redondear2(saldo * tasaDia) : 0; // un saldo negativo no rinde
         if(interes > 0){
           c.saldoBase = redondear2(c.saldoBase + interes);
@@ -1782,9 +1800,189 @@
       : settings.bandejaPorAutorizar ? 'Falta autorizar'
       : (bandejaVersionVista && bandejaVersionVista < BANDEJA_VERSION ? 'Actualizar' : 'Activo');
     document.getElementById('bloqueoSettingsEstado').textContent = leerLock() ? 'Activo' : 'Desactivado';
+    renderReporteAjustes();
     toggleOverlay('overlaySettings', true);
   };
   document.getElementById('cancelSettings').onclick = ()=>toggleOverlay('overlaySettings', false);
+
+  // ---------- Reporte mensual (Excel) ----------
+  // El usuario elige un día del mes (1–31; en meses más cortos se usa el último día). Ese
+  // día se cierra el periodo [mismo día del mes anterior, día anterior] y al abrir Reckly
+  // aparece el aviso. Si lo deja para después, queda pendiente en Ajustes.
+  // El archivo se arma en el teléfono (reporte.js) y no se envía a ningún servidor.
+  const MESES_CORTOS = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+  const PERIODO_RE = /^(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})$/;
+  function fechaReporte(key){ const [y, m, d] = key.split('-').map(Number); return `${d} ${MESES_CORTOS[m - 1]} ${y}`; }
+  function corteDelMes(y, m, dia){ // m: mes 0-11 (puede salirse del rango, Date lo ajusta)
+    const ultimo = new Date(y, m + 1, 0).getDate();
+    return dayKey(new Date(y, m, Math.min(dia, ultimo)));
+  }
+  function corteReciente(dia){
+    const hoy = new Date();
+    const k = corteDelMes(hoy.getFullYear(), hoy.getMonth(), dia);
+    return k <= dayKey(hoy) ? k : corteDelMes(hoy.getFullYear(), hoy.getMonth() - 1, dia);
+  }
+  function corteSiguiente(dia){
+    const hoy = new Date();
+    const k = corteDelMes(hoy.getFullYear(), hoy.getMonth(), dia);
+    return k > dayKey(hoy) ? k : corteDelMes(hoy.getFullYear(), hoy.getMonth() + 1, dia);
+  }
+  function periodoDeCorte(corte, dia){
+    const [y, m] = corte.split('-').map(Number);
+    return { desde: corteDelMes(y, m - 2, dia), hasta: sumarDias(corte, -1) };
+  }
+  const periodoTexto = p => `${fechaReporte(p.desde)} – ${fechaReporte(p.hasta)}`;
+  const periodoClave = p => p.desde + '_' + p.hasta;
+  function periodoDeClave(k){ const m = PERIODO_RE.exec(k || ''); return m ? { desde: m[1], hasta: m[2] } : null; }
+
+  function datosReporte(p){
+    const enRango = k => k >= p.desde && k <= p.hasta;
+    const antes = sumarDias(p.desde, -1);
+    const ligadosTC = new Set(data.movimientosTC.map(m=>m.groupId).filter(Boolean));
+    const movs = data.movimientos.filter(m=>enRango(dayKey(m.fecha)))
+      .sort((a, b)=>new Date(a.fecha) - new Date(b.fecha))
+      .map(m=>({ fecha: new Date(m.fecha), dia: dayKey(m.fecha), tipo: m.tipo, cuenta: m.cuenta,
+        categoria: m.categoria || (m.tipo === 'Egreso' && m.groupId && ligadosTC.has(m.groupId) ? 'Pago de tarjeta' : ''),
+        descripcion: m.descripcion || '', monto: m.monto }));
+    const sumar = (lista, f) => redondear2(lista.reduce((a, x)=>a + f(x), 0));
+    const enPeriodo = hist => redondear2((hist || []).filter(([k])=>enRango(k)).reduce((a, [, v])=>a + v, 0));
+    const cuentas = data.cuentas.map(c=>{
+      const mc = movs.filter(m=>m.cuenta === c.nombre);
+      return { nombre: c.nombre, incluida: !!c.incluirTotal,
+        inicial: saldoCuentaAlDia(c, antes), final: saldoCuentaAlDia(c, p.hasta),
+        ingresos: sumar(mc.filter(m=>m.tipo === 'Ingreso'), m=>m.monto),
+        egresos: sumar(mc.filter(m=>m.tipo === 'Egreso'), m=>m.monto),
+        rendimientos: enPeriodo(c.rendHist), ajustes: enPeriodo(c.ajusteHist) };
+    });
+    const cupoAlDia = (t, d) => redondear2(data.movimientosTC.reduce((s, m)=>
+      m.tarjeta === t.nombre && dayKey(m.fecha) <= d ? s + (m.tipo === 'Pago' ? m.monto : -m.monto) : s, t.cupoInicial));
+    const movsTC = data.movimientosTC.filter(m=>enRango(dayKey(m.fecha)))
+      .sort((a, b)=>new Date(a.fecha) - new Date(b.fecha))
+      .map(m=>({ fecha: new Date(m.fecha), tarjeta: m.tarjeta, tipo: m.tipo, categoria: m.categoria || '', descripcion: m.descripcion || '', monto: m.monto }));
+    const tarjetas = data.tarjetas.map(t=>({ nombre: t.nombre, inicial: cupoAlDia(t, antes), final: cupoAlDia(t, p.hasta),
+      compras: sumar(movsTC.filter(m=>m.tarjeta === t.nombre && m.tipo === 'Compra'), m=>m.monto),
+      pagos: sumar(movsTC.filter(m=>m.tarjeta === t.nombre && m.tipo === 'Pago'), m=>m.monto) }));
+    const diario = [];
+    for(let k = p.desde, n = 0; k <= p.hasta && n < 40; k = sumarDias(k, 1), n++){
+      const md = movs.filter(m=>m.dia === k);
+      const [y, mm, d] = k.split('-').map(Number);
+      diario.push({ fecha: new Date(y, mm - 1, d), etiqueta: `${d} ${MESES_CORTOS[mm - 1]}`,
+        ingresos: sumar(md.filter(m=>m.tipo === 'Ingreso'), m=>m.monto), egresos: sumar(md.filter(m=>m.tipo === 'Egreso'), m=>m.monto),
+        saldo: redondear2(data.cuentas.reduce((s, c)=>s + saldoCuentaAlDia(c, k), 0)) });
+    }
+    const categoriasColor = { 'Pago de tarjeta': '#475569', 'Sin categoría': '#CBD5E1' };
+    CATEGORIAS_INGRESO.concat(CATEGORIAS_EGRESO).forEach(c=>{ if(!categoriasColor[c.v]) categoriasColor[c.v] = c.c; });
+    return { periodoTexto: periodoTexto(p),
+      generadoTexto: new Date().toLocaleString('es-CO', { day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' }),
+      cuentas, movimientos: movs, tarjetas, movimientosTC: movsTC, diario, categoriasColor };
+  }
+
+  async function descargarReporte(p){
+    if(!window.RecklyReporte){ showToast('No se pudo preparar el reporte. Toca ⬇️ Actualizar Reckly e inténtalo de nuevo.'); return false; }
+    let bytes;
+    try{ bytes = window.RecklyReporte.construir(datosReporte(p)); }
+    catch(e){ showError((e && e.message) || 'Error desconocido', 'No se pudo generar el reporte'); return false; }
+    const nombre = `Reckly-reporte-${p.desde}_a_${p.hasta}.xlsx`;
+    const tipo = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    // En el iPhone (sobre todo con Reckly en la pantalla de inicio) una descarga directa no
+    // siempre se guarda: se usa el menú Compartir del sistema (Guardar en Archivos, etc.).
+    const esIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if(esIOS && navigator.canShare){
+      const archivo = new File([bytes], nombre, { type: tipo });
+      if(navigator.canShare({ files: [archivo] })){
+        try{ await navigator.share({ files: [archivo], title: 'Reporte mensual Reckly' }); return true; }
+        catch(e){ if(e && e.name === 'AbortError') return false; }
+      }
+    }
+    const url = URL.createObjectURL(new Blob([bytes], { type: tipo }));
+    const a = document.createElement('a');
+    a.href = url; a.download = nombre; a.rel = 'noopener';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(()=>URL.revokeObjectURL(url), 4000);
+    return true;
+  }
+  async function descargarYMarcar(p){
+    const ok = await descargarReporte(p);
+    if(!ok) return;
+    if(settings.reportePendiente === periodoClave(p)){ settings.reportePendiente = ''; saveSettingsLS(); }
+    renderReporteAjustes();
+    showToast('Reporte descargado');
+  }
+
+  function renderReporteAjustes(){
+    const dia = settings.reporteDia;
+    const pill = document.getElementById('reporteSettingsEstado');
+    pill.textContent = settings.reportePendiente ? 'Pendiente' : (dia ? 'Día ' + dia : 'Desactivado');
+    pill.classList.toggle('pendiente', !!settings.reportePendiente);
+    const sel = document.getElementById('selReporteDia');
+    if(!sel.options.length){
+      sel.innerHTML = '<option value="0">Desactivado</option>' + Array.from({ length: 31 }, (_, i)=>{
+        const d = i + 1;
+        return `<option value="${d}">Día ${d}${d >= 29 ? ' (o el último día del mes)' : ''}</option>`;
+      }).join('');
+    }
+    sel.value = String(dia);
+    const estado = document.getElementById('reporteEstado');
+    if(dia){
+      const sig = corteSiguiente(dia);
+      estado.textContent = `Próximo reporte: ${fechaReporte(sig)} · cubrirá del ${periodoTexto(periodoDeCorte(sig, dia)).replace(' – ', ' al ')}.`;
+      estado.classList.add('on');
+    } else {
+      estado.textContent = 'El reporte automático está desactivado. Igual puedes descargar el del último periodo.';
+      estado.classList.remove('on');
+    }
+    const pend = periodoDeClave(settings.reportePendiente);
+    document.getElementById('reportePendienteBox').style.display = pend ? 'block' : 'none';
+    if(pend) document.getElementById('reportePendienteTxt').textContent = 'Periodo: ' + periodoTexto(pend);
+  }
+  // Al abrir la app (ya desbloqueada): si se cumplió un nuevo día de reporte, se avisa una vez.
+  function revisarReporte(intento){
+    intento = intento || 0;
+    const dia = settings.reporteDia;
+    if(!dia) return;
+    const corte = corteReciente(dia);
+    if(!DIA_RE.test(settings.reporteVisto || '')){ settings.reporteVisto = corte; saveSettingsLS(); renderReporteAjustes(); return; }
+    if(corte <= settings.reporteVisto) return;
+    // No se interrumpe otra ventana abierta (formulario, configuración inicial…).
+    if(document.querySelector('.sheet-overlay.show')){ if(intento < 40) setTimeout(()=>revisarReporte(intento + 1), 3000); return; }
+    const p = periodoDeCorte(corte, dia);
+    settings.reporteVisto = corte;
+    settings.reportePendiente = periodoClave(p);
+    saveSettingsLS();
+    renderReporteAjustes();
+    document.getElementById('reporteListoPeriodo').textContent = periodoTexto(p);
+    toggleOverlay('overlayReporteListo', true);
+  }
+  document.getElementById('openReporte').onclick = ()=>{ renderReporteAjustes(); toggleOverlay('overlayReporte', true); };
+  document.getElementById('cerrarReporte').onclick = ()=>toggleOverlay('overlayReporte', false);
+  document.getElementById('selReporteDia').onchange = (e)=>{
+    const v = Number(e.target.value);
+    settings.reporteDia = Number.isInteger(v) && v >= 0 && v <= 31 ? v : 1;
+    // El nuevo día empieza a contar desde el próximo corte: no dispara un aviso inmediato.
+    settings.reporteVisto = settings.reporteDia ? corteReciente(settings.reporteDia) : '';
+    saveSettingsLS();
+    renderReporteAjustes();
+  };
+  document.getElementById('btnReportePendiente').onclick = ()=>{
+    const p = periodoDeClave(settings.reportePendiente);
+    if(p) descargarYMarcar(p);
+  };
+  document.getElementById('btnReporteUltimo').onclick = ()=>{
+    const dia = settings.reporteDia || 1;
+    descargarYMarcar(periodoDeCorte(corteReciente(dia), dia));
+  };
+  document.getElementById('reporteAhora').onclick = ()=>{
+    toggleOverlay('overlayReporteListo', false);
+    const p = periodoDeClave(settings.reportePendiente);
+    if(p) descargarYMarcar(p);
+  };
+  document.getElementById('reporteLuego').onclick = ()=>{
+    toggleOverlay('overlayReporteListo', false);
+    showToast('Lo tienes pendiente en Ajustes › Reporte mensual');
+  };
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState === 'visible') cuandoDesbloqueada('reporte', ()=>revisarReporte());
+  });
   // ---------- Copia de seguridad local (exportar / restaurar) ----------
   // Los datos de la app viven solo en localStorage de este dispositivo. La hoja de
   // Google guarda los movimientos, pero NO las cuentas, tarjetas, saldos iniciales
@@ -3416,6 +3614,7 @@ function salida_(obj) {
     editingCuentaId = null;
     document.getElementById('cuentaTitulo').textContent = 'Agregar cuenta';
     document.getElementById('fieldSaldoInicial').style.display = 'block';
+    document.getElementById('lblCuentaSaldo').textContent = 'Saldo inicial';
     document.getElementById('notaSaldoInicial').style.display = 'none';
     document.getElementById('deleteRow').style.display = 'none';
     resetCuentaForm();
@@ -3426,10 +3625,15 @@ function salida_(obj) {
     if(!c) return;
     editingCuentaId = id;
     document.getElementById('cuentaTitulo').textContent = 'Editar cuenta';
-    // El saldo inicial también se puede corregir al editar.
+    // Al editar se corrige el saldo ACTUAL: los movimientos ya hechos no cambian.
+    accrueInterest();
     document.getElementById('fieldSaldoInicial').style.display = 'block';
+    document.getElementById('lblCuentaSaldo').textContent = 'Saldo actual';
     document.getElementById('notaSaldoInicial').style.display = 'block';
-    document.getElementById('inCuentaSaldo').value = montoAInput(c.saldoBase);
+    const inSaldo = document.getElementById('inCuentaSaldo');
+    inSaldo.value = montoAInput(saldoCuenta(c.nombre));
+    // Un saldo en cero o negativo se muestra vacío: si no se toca el campo, no se ajusta nada.
+    inSaldo.dataset.orig = inSaldo.value;
     document.getElementById('deleteRow').style.display = 'flex';
     document.getElementById('inCuentaNombre').value = c.nombre;
     selectedEmoji = c.emoji || ''; selectedColor = c.color || '';
@@ -3477,8 +3681,15 @@ function salida_(obj) {
       accrueInterest();
       const oldNombre = c.nombre;
       const teniaRend = !!c.rendimiento;
+      // El campo es el saldo actual: la diferencia se registra como ajuste de hoy, así el
+      // historial y los movimientos anteriores quedan como estaban.
+      const inSaldo = document.getElementById('inCuentaSaldo');
+      const diferencia = inSaldo.value === inSaldo.dataset.orig ? 0 : redondear2(currencyValue(inSaldo) - saldoCuenta(oldNombre));
+      if(diferencia !== 0){
+        c.saldoBase = redondear2(c.saldoBase + diferencia);
+        c.ajusteHist = (c.ajusteHist || []).concat([[dayKey(new Date()), diferencia]]).slice(-MAX_REND_HIST);
+      }
       c.nombre = nombre;
-      c.saldoBase = currencyValue(document.getElementById('inCuentaSaldo'));
       c.incluirTotal = incluirTotal;
       c.emoji = selectedEmoji; c.color = selectedColor;
       c.rendimiento = tieneRend ? {ea: ea} : null;
@@ -3507,7 +3718,7 @@ function salida_(obj) {
         rendimiento: tieneRend ? {ea: ea} : null,
         automaticos,
         lastAccrual: new Date().toISOString(),
-        rendDia: dayKey(new Date()), rendHist: []
+        rendDia: dayKey(new Date()), rendHist: [], ajusteHist: []
       });
     }
     save();
@@ -5297,4 +5508,5 @@ function salida_(obj) {
   importarBandeja({forzar:true, silencioso:true});
   // Y los del botón rápido de Android (cola en este mismo teléfono).
   setTimeout(importarRapidoLocal, 120);
+  setTimeout(()=>cuandoDesbloqueada('reporte', ()=>revisarReporte()), 900);
 })();
