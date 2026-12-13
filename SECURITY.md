@@ -382,6 +382,8 @@ La capa 4 se marca siempre como **datos no confiables** (por ejemplo, encerrada 
    - el texto "Reckly · build …";
    - `app.js?v=…`.
 
+   Y el mismo valor en `rapido.js?v=…` de `rapido.html`, para que los teléfonos no usen un formulario rápido guardado de una versión anterior.
+
    La app compara `data-build` con el `index.html` publicado, pedido sin caché, y se actualiza sola. `?v=` obliga al teléfono a descargar el `app.js` nuevo en lugar de usar la copia guardada.
 
 **Actualizaciones automáticas (cómo funcionan):**

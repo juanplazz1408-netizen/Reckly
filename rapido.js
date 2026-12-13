@@ -20,6 +20,8 @@
   const COLA = 'reckly-rapido-cola';
 
   // ---- Configuración desde el fragmento ----
+  // Con "c=" en el fragmento es el enlace del iPhone; sin él, el botón de Android.
+  const conEnlace = /(?:^#|&)c=/.test(location.hash);
   try{
     const m = /(?:^#|&)c=([A-Za-z0-9_-]{20,600})/.exec(location.hash);
     if(m){
@@ -30,14 +32,13 @@
       if(c && URL_RE.test(c.u) && CLAVE_RE.test(c.k)) config = { url: c.u, clave: c.k };
     }
   }catch(e){ config = null; }
-  if(!config){
+  if(!config && !conEnlace){
+    // Modo Android: siempre se muestra el formulario; las cuentas salen de este teléfono.
+    local = true;
     try{
       const d = JSON.parse(localStorage.getItem('finanzas-data') || 'null');
-      if(d && Array.isArray(d.cuentas)){
-        cuentasLocales = d.cuentas.map(c=>c && c.nombre).filter(n=>typeof n === 'string' && n).slice(0, 200);
-        local = true;
-      }
-    }catch(e){ local = false; }
+      if(d && Array.isArray(d.cuentas)) cuentasLocales = d.cuentas.map(c=>c && c.nombre).filter(n=>typeof n === 'string' && n).slice(0, 200);
+    }catch(e){ cuentasLocales = []; }
   }
   if(!config && !local){ $('vistaError').hidden = false; return; }
   if(local){
@@ -107,8 +108,14 @@
     box.textContent = '';
     if(!lista.length){
       const d = document.createElement('div'); d.className = 'cargando';
-      d.textContent = local ? 'Primero crea una cuenta en Reckly.' : 'Abre Reckly una vez para que tus cuentas aparezcan aquí.';
-      box.appendChild(d); return;
+      d.textContent = local ? 'Todavía no hay cuentas en este teléfono. Abre Reckly y crea una.' : 'Abre Reckly una vez para que tus cuentas aparezcan aquí.';
+      box.appendChild(d);
+      if(local){
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'sec'; b.textContent = 'Abrir Reckly';
+        b.style.marginTop = '8px'; b.onclick = ()=>{ location.href = 'index.html'; };
+        box.appendChild(b);
+      }
+      return;
     }
     const ultima = leerLocal('cuenta');
     cuenta = lista.includes(ultima) ? ultima : (lista.length === 1 ? lista[0] : '');

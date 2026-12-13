@@ -39,10 +39,22 @@
                           "name":  "Registrar movimiento",
                           "short_name":  "Registrar",
                           "description":  "Formulario rápido de ingresos y egresos",
-                          "url":  "./rapido.html",
+                          "url":  "./rapido.html?origen=android",
                           "icons":  [
                                         {
-                                            "src":  "atajo-movimiento.png",
+                                            "src":  "atajo-registrar-96.png",
+                                            "sizes":  "96x96",
+                                            "type":  "image/png",
+                                            "purpose":  "any"
+                                        },
+                                        {
+                                            "src":  "atajo-registrar-192.png",
+                                            "sizes":  "192x192",
+                                            "type":  "image/png",
+                                            "purpose":  "any"
+                                        },
+                                        {
+                                            "src":  "atajo-registrar-192.png",
                                             "sizes":  "192x192",
                                             "type":  "image/png",
                                             "purpose":  "maskable"
