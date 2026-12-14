@@ -3306,6 +3306,8 @@ function salida_(obj) {
     document.querySelectorAll('.solo-app-android').forEach(el=>{ el.style.display = app ? 'flex' : 'none'; });
   }
   document.getElementById('lnkAgregarWidget').href = enlaceAgregar('widget');
+  document.getElementById('lnkWidgetRegistrar').href = enlaceAgregar('widget-registrar');
+  document.getElementById('lnkWidgetPanel').href = enlaceAgregar('widget-panel');
   document.getElementById('lnkAgregarMosaico').href = enlaceAgregar('mosaico');
   document.getElementById('btnProbarRapidoAndroid').onclick = ()=>{ location.href = 'rapido.html?origen=prueba'; };
   // ---------- Pestañas iPhone / Android ----------
@@ -4650,10 +4652,12 @@ function salida_(obj) {
         fin(resp.access_token);
       };
       onTokenError = (err)=> fin(null, new Error('popup ' + ((err && err.type) || 'closed')));
-      // 'consent' solo la primera vez; después basta con confirmar la cuenta.
+      // Primera conexión: siempre el selector de cuentas de Google (select_account), para que
+      // cada persona elija su propia cuenta y no entre directo a la que ya tiene el navegador.
+      // Las renovaciones usan prompt '' y siguen con la misma cuenta.
       tc.requestAccessToken(conScript
-        ? { prompt: 'consent', scope: DRIVE_SCOPE + ' ' + SCRIPT_SCOPES }
-        : { prompt: cached ? '' : 'consent' });
+        ? { prompt: 'select_account consent', scope: DRIVE_SCOPE + ' ' + SCRIPT_SCOPES }
+        : { prompt: cached ? '' : 'select_account consent' });
     });
   }
 

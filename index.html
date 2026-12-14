@@ -358,6 +358,14 @@
   .reporte-periodo{font-size:15px; font-weight:700; color:var(--mint-deep); margin:-6px 0 8px;}
   .and-widget{display:flex; justify-content:center; margin:4px 0 10px;}
   .and-widget img{width:100%; max-width:320px; height:auto; filter:drop-shadow(0 4px 10px rgba(21,34,56,.10));}
+  .and-wg-lista{display:flex; flex-direction:column; gap:10px; margin:4px 0 6px;}
+  .and-wg{display:flex; flex-direction:column; gap:10px; padding:12px; border:1px solid var(--line); border-radius:16px; background:var(--card);}
+  .and-wg-img{width:100%; max-width:330px; height:auto; align-self:center; filter:drop-shadow(0 4px 10px rgba(21,34,56,.10));}
+  .and-wg-img.and-wg-cuadrado{max-width:150px;}
+  .and-wg-nombre{font-weight:700; color:var(--ink); font-size:15px;}
+  .and-wg-nombre span{font-weight:600; font-size:11px; color:var(--mint-deep); background:var(--mint-soft); border-radius:999px; padding:2px 8px; margin-left:6px; vertical-align:middle;}
+  .and-wg-desc{color:var(--ink-soft); font-size:13px; margin:2px 0 8px;}
+  .and-wg-btn{width:100%; justify-content:center; align-items:center;}
   .and-botones{display:flex; justify-content:center; gap:22px; margin:10px 0 4px;}
   .and-botones div{display:flex; flex-direction:column; align-items:center; gap:5px; font-size:11.5px; font-weight:700; color:var(--ink-soft);}
   .and-botones img{width:48px; height:48px; border-radius:50%; box-shadow:0 3px 8px rgba(21,34,56,.18);}
@@ -583,7 +591,7 @@
     <input type="file" id="fileImportBackup" accept="application/json,.json" style="display:none;">
     <button class="guide-link" id="btnDisconnectGoogle" style="color:var(--down);">🔌 Desconectar Google Drive <span>›</span></button>
 
-    <div id="appBuild" data-build="2026-12-11-41" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-41</div>
+    <div id="appBuild" data-build="2026-12-11-42" style="font-size:11px; color:var(--ink-soft); margin:14px 0 10px;">Reckly · build 2026-12-11-42</div>
     <div class="sheet-actions">
       <button class="btn primary" id="cancelSettings">Cerrar</button>
     </div>
@@ -784,12 +792,36 @@
         <div class="paso-cab">
           <span class="paso-num">B</span>
           <div>
-            <div class="paso-titulo">Widget en tu pantalla de inicio</div>
-            <div class="paso-sub">Dos botones, Egreso e Ingreso, que abren el formulario rápido.</div>
+            <div class="paso-titulo">Widgets en tu pantalla de inicio</div>
+            <div class="paso-sub">Elige uno o varios. Cada uno abre el formulario rápido.</div>
           </div>
         </div>
-        <div class="and-widget" aria-hidden="true"><img src="widget-vista.png" alt=""></div>
-        <a class="btn primary btn-ancho solo-app-android" id="lnkAgregarWidget" href="#">➕ Agregar widget</a>
+        <div class="and-wg-lista">
+          <div class="and-wg">
+            <img src="widget-registrar.png" alt="" class="and-wg-img and-wg-cuadrado">
+            <div class="and-wg-info">
+              <div class="and-wg-nombre">Registrar <span>pequeño</span></div>
+              <div class="and-wg-desc">Un botón que abre el formulario rápido.</div>
+              <a class="btn primary solo-app-android and-wg-btn" id="lnkWidgetRegistrar" href="#">➕ Agregar</a>
+            </div>
+          </div>
+          <div class="and-wg">
+            <img src="widget-rapido.png" alt="" class="and-wg-img">
+            <div class="and-wg-info">
+              <div class="and-wg-nombre">Egreso e ingreso <span>mediano</span></div>
+              <div class="and-wg-desc">Dos botones en una fila.</div>
+              <a class="btn primary solo-app-android and-wg-btn" id="lnkAgregarWidget" href="#">➕ Agregar</a>
+            </div>
+          </div>
+          <div class="and-wg">
+            <img src="widget-panel.png" alt="" class="and-wg-img">
+            <div class="and-wg-info">
+              <div class="and-wg-nombre">Panel <span>grande</span></div>
+              <div class="and-wg-desc">Egreso, ingreso, compra con tarjeta y acceso a Reckly.</div>
+              <a class="btn primary solo-app-android and-wg-btn" id="lnkWidgetPanel" href="#">➕ Agregar</a>
+            </div>
+          </div>
+        </div>
         <div class="paso-sub" style="margin:6px 2px 0;">O a mano: mantén presionado un espacio libre de tu pantalla de inicio › <b>Widgets</b> › <b>Reckly</b>.</div>
       </section>
       <section class="paso">
@@ -1226,7 +1258,7 @@
 
 <!-- "?v=" con la versión: cuando hay una versión nueva, el navegador descarga el app.js nuevo
      en lugar de usar el guardado en caché. Debe coincidir con data-build de #appBuild. -->
-<script src="reporte.js?v=2026-12-11-41"></script>
-<script src="app.js?v=2026-12-11-41"></script>
+<script src="reporte.js?v=2026-12-11-42"></script>
+<script src="app.js?v=2026-12-11-42"></script>
 </body>
 </html>
